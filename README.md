@@ -1,5 +1,7 @@
 # agentdeck
 
+test
+
 An agent workspace GUI for Linux. Agents run as real CLIs (Claude Code, Codex, any command) in terminals grouped into Workspaces, each linking the GitHub Repositories it works on. agentdeck keeps your GitHub pull requests in one view, by Repository, and (in v1.1) adds channels between agents. It doesn't brief agents: they read their own `CLAUDE.md` or `AGENTS.md`, and you hand them work by pasting or with `agentdeck agent send`.
 
 It is three programs in one Cargo workspace:
