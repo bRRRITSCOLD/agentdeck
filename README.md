@@ -35,7 +35,7 @@ agentdeck agent ls       # pane ids, for `agentdeck agent send <pane>`
 agentdeck pr ls          # your pull requests
 ```
 
-Or install them: `for c in agentdeck agentdeckd agentdeck-gui; do cargo install --path crates/$c; done`.
+Or install them: `for c in agentdeck agentdeckd agentdeck-gui; do cargo install --locked --path crates/$c; done`.
 
 - **After a pull:** a GUI newer than the running daemon shows an "older daemon" banner; press **Restart** (or `agentdeck daemon restart`). Running agents resume.
 - **The domain reset:** the first daemon from after it finds a database with tasks in it, moves it aside to `agentdeck.db.pre-domain-reset` (with its `-wal` and `-shm` files) and starts empty: your Workspaces, Panes and Links are gone, and PRs come back with the next sync. Nothing upgrades the old file; it stays there, and so do scratch folders under `workspaces/`. The removed code is in the tag `pre-domain-reset`.
