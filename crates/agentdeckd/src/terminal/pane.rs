@@ -843,22 +843,26 @@ impl Pane {
         Ok(false)
     }
 
-    /// Types `queued`.
+    /// Types `queued`. What the pane prints in answer within
+    /// [`INPUT_ECHO`](agentdeck_core::state::rules::INPUT_ECHO) is an echo, not
+    /// work (spec §7): from now, and for a submit from its Enter, [`SUBMIT_PAUSE`] later.
     fn typed(&self, live: &mut Live, queued: Queued) {
-        live.last_output.typed();
+        let now = self.started.elapsed();
+        live.last_output.typed(now);
         if queued.submit {
             if !queued.bytes.is_empty() {
                 self.write(message(&queued.bytes, bracketed_paste(&live.term)));
             }
+            live.last_output.typed(now + SUBMIT_PAUSE);
             self.send(Typing::Enter);
         } else {
             self.write(queued.bytes);
         }
     }
 
-    /// Bytes a client typed: straight to the PTY.
+    /// Bytes a client typed (keys, the wheel as arrow keys, a paste): straight to the PTY.
     pub fn type_bytes(&self, bytes: &[u8]) {
-        self.live().last_output.typed();
+        self.live().last_output.typed(self.started.elapsed());
         self.write(bytes.to_vec());
     }
 

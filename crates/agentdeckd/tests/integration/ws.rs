@@ -642,12 +642,15 @@ mod get_v1_ws {
         async fn should_not_read_a_redraw_for_a_resize_as_working() {
             let daemon = TestDaemon::start().await;
             let (pane, mut ws, mut screen) = shell(&daemon).await;
-            // A command in front that prints once, then redraws on a resize. Its `""` keeps
-            // the echo of this line from showing `redrawn`.
+            // A command in front that prints once, then redraws on a resize, and 2 s after it
+            // prints again for 3 s. Its `""` keeps the echo of this line from showing
+            // `redrawn`.
             ws.type_bytes(
                 1,
                 b"sh -c \"trap 'echo re\\\"\\\"drawn' WINCH; sleep 0.5; echo started; \
-                  sleep 60 & wait; sleep 60\"\r",
+                  sleep 60 & wait; sleep 2; \
+                  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do echo tick; sleep 0.2; done; \
+                  sleep 60\"\r",
             )
             .await;
             until_state(&mut ws, &mut screen, pane, AgentState::Working).await;
@@ -656,8 +659,7 @@ mod get_v1_ws {
             resize(&mut ws, &mut screen).await;
 
             never_working(&mut ws, &mut screen, pane, SETTLED).await;
-            // The command is still in front, so the terminal's echo of this is its output.
-            ws.type_bytes(1, b"x").await;
+            // What it prints long after the resize counts again.
             until_state(&mut ws, &mut screen, pane, AgentState::Working).await;
         }
 
@@ -675,6 +677,22 @@ mod get_v1_ws {
 
             ws.type_bytes(1, PRINTING).await;
             until_state(&mut ws, &mut screen, pane, AgentState::Working).await;
+        }
+
+        #[tokio::test]
+        async fn should_not_read_a_program_answering_each_key_as_working() {
+            let daemon = TestDaemon::start().await;
+            let (pane, mut ws, mut screen) = shell(&daemon).await;
+            // In front, `cat` answers each line at once, as `less` redraws for each arrow key
+            // the wheel sends.
+            ws.type_bytes(1, b"cat\r").await;
+            never_working(&mut ws, &mut screen, pane, Duration::from_millis(500)).await;
+
+            for _ in 0..12 {
+                ws.type_bytes(1, b"line\r").await;
+                never_working(&mut ws, &mut screen, pane, Duration::from_millis(150)).await;
+            }
+            never_working(&mut ws, &mut screen, pane, SETTLED).await;
         }
 
         #[tokio::test]
