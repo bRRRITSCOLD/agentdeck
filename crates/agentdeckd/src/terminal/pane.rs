@@ -74,6 +74,9 @@ pub struct Launch {
     pub env: BTreeMap<OsString, OsString>,
     /// The PTY's size until a client resizes it.
     pub size: Size,
+    /// Whether `argv` resumes an agent's session, whose redraw before its first prompt is no
+    /// turn (spec §7, done vs idle).
+    pub resumes: bool,
 }
 
 /// A new pane's size until a client resizes it (spec §4).
@@ -93,6 +96,7 @@ impl Launch {
             cwd,
             env: pane_env(std::env::vars_os(), daemon_dir().as_deref(), &extra),
             size: INITIAL_SIZE,
+            resumes: false,
         }
     }
 }
@@ -438,6 +442,11 @@ impl Pane {
                 (shell, Some(hosting), LastOutput::shell())
             }
         };
+        let tracker = if launch.resumes {
+            StateTracker::new(rules).resumed()
+        } else {
+            StateTracker::new(rules)
+        };
         let term = Term::new(
             Config::default(),
             &TermSize::new(launch.size.cols.into(), launch.size.rows.into()),
@@ -454,7 +463,7 @@ impl Pane {
                 title: String::new(),
                 size: launch.size,
                 last_output,
-                tracker: StateTracker::new(rules),
+                tracker,
                 hosting,
                 queued: Vec::new(),
                 exit_code: None,

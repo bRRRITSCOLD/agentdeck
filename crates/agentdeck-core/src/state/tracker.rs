@@ -11,14 +11,17 @@ use super::rules::{Observation, RuleSet};
 /// - A new state is published only once it has held for the rules' settle time, so a short
 ///   flicker publishes nothing.
 /// - `working` turning `idle` publishes `done`, which holds until [`StateTracker::focus`] or
-///   until the screen shows another state; under a shell's own rules ([`RuleSet::for_shell`])
-///   it publishes `idle`.
+///   until the screen shows another state. It publishes `idle` instead under a shell's own
+///   rules ([`RuleSet::for_shell`]), and for a resumed agent ([`StateTracker::resumed`])
+///   before its first prompt.
 /// - [`StateTracker::exit`] publishes `exited` at once, and nothing is published after it.
 #[derive(Debug, Clone)]
 pub struct StateTracker {
     rules: RuleSet,
     published: AgentState,
     pending: Option<(AgentState, Duration)>,
+    /// Whether the agent is resuming a session and hasn't reached its first prompt yet.
+    resuming: bool,
 }
 
 impl StateTracker {
@@ -28,7 +31,16 @@ impl StateTracker {
             rules,
             published: AgentState::Unknown,
             pending: None,
+            resuming: false,
         }
+    }
+
+    /// This tracker, for an agent resuming a session (spec §7, done vs idle): what it prints
+    /// before its first prompt redraws the session and is no turn, so until the pane first
+    /// reads `idle` or `blocked`, working → idle publishes `idle`, not `done`.
+    pub fn resumed(mut self) -> Self {
+        self.resuming = true;
+        self
     }
 
     /// The last published state.
@@ -59,7 +71,9 @@ impl StateTracker {
             return None;
         }
         let next = match (self.published, seen) {
-            (AgentState::Working, AgentState::Idle) if self.rules.has_turns() => AgentState::Done,
+            (AgentState::Working, AgentState::Idle) if self.rules.has_turns() && !self.resuming => {
+                AgentState::Done
+            }
             (_, seen) => seen,
         };
         Some(self.publish(next))
@@ -87,6 +101,9 @@ impl StateTracker {
     }
 
     fn publish(&mut self, state: AgentState) -> AgentState {
+        if matches!(state, AgentState::Idle | AgentState::Blocked) {
+            self.resuming = false;
+        }
         self.published = state;
         self.pending = None;
         state
@@ -293,6 +310,38 @@ min_ms = 400
                     settle(&mut tracker, &working(), 1_000);
                     assert_eq!(settle(&mut tracker, &idle(), 2_000), Some(AgentState::Idle));
                 }
+            }
+        }
+
+        mod resumed {
+            use super::*;
+
+            fn resumed() -> StateTracker {
+                tracker().resumed()
+            }
+
+            #[test]
+            fn should_publish_idle_not_done_when_its_redraw_turns_idle() {
+                let mut tracker = resumed();
+                settle(&mut tracker, &working(), 0);
+                assert_eq!(settle(&mut tracker, &idle(), 1_000), Some(AgentState::Idle));
+            }
+
+            #[test]
+            fn should_publish_done_for_a_turn_after_its_first_prompt() {
+                let mut tracker = resumed();
+                settle(&mut tracker, &working(), 0);
+                settle(&mut tracker, &idle(), 1_000);
+                settle(&mut tracker, &working(), 2_000);
+                assert_eq!(settle(&mut tracker, &idle(), 3_000), Some(AgentState::Done));
+            }
+
+            #[test]
+            fn should_count_a_dialog_as_its_first_prompt() {
+                let mut tracker = resumed();
+                settle(&mut tracker, &blocked(), 0);
+                settle(&mut tracker, &working(), 1_000);
+                assert_eq!(settle(&mut tracker, &idle(), 2_000), Some(AgentState::Done));
             }
         }
 

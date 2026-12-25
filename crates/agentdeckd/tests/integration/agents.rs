@@ -15,7 +15,7 @@ use crate::support::{TestDaemon, error_response};
 /// Launches an agent of `agent` and has it exit at its prompt.
 async fn exited_agent(daemon: &TestDaemon, place: &Place, agent: Agent) -> Pane {
     let pane = place.launch(&daemon.client, agent).await;
-    // Each stub sets its title once it reads what is typed; the codex stub never idles.
+    // Each stub sets its title once it reads what is typed; a fresh codex stub never idles.
     let title = match agent {
         Agent::Claude => "\u{1b}]0;\u{2733} Claude Code",
         _ => "\u{1b}]0;codex",
@@ -236,6 +236,23 @@ mod resume_after_restart {
     }
 
     #[tokio::test]
+    async fn should_read_a_resumed_codex_idle_not_done_once_its_redraw_settles() {
+        let daemon = TestDaemon::start().await;
+        let place = Place::new(&daemon).await;
+        let codex = place.launch(&daemon.client, Agent::Codex).await;
+        eventually("the codex session", || async {
+            pane(&daemon.client, codex.id).await.session_id
+        })
+        .await;
+        let (_, dirs) = daemon.terminate();
+
+        let daemon = TestDaemon::start_in(dirs).await;
+
+        // Its redraw reads working; `done` would hold, so idle is never reached.
+        in_state(&daemon.client, codex.id, AgentState::Idle).await;
+    }
+
+    #[tokio::test]
     async fn should_start_a_claude_that_cannot_find_its_session_afresh() {
         let daemon = TestDaemon::start().await;
         let place = Place::new(&daemon).await;
@@ -409,6 +426,25 @@ mod post_v1_panes_id_respawn {
                 .then_some(())
         })
         .await;
+    }
+
+    #[tokio::test]
+    async fn should_read_a_respawned_codex_idle_not_done_once_its_redraw_settles_200() {
+        let daemon = TestDaemon::start().await;
+        let place = Place::new(&daemon).await;
+        let pane = place.launch(&daemon.client, Agent::Codex).await;
+        eventually("the codex session", || async {
+            super::pane(&daemon.client, pane.id).await.session_id
+        })
+        .await;
+        printed(&daemon.client, pane.id, "\u{1b}]0;codex").await;
+        submit_now(&daemon.client, pane.id, "/exit").await;
+        in_state(&daemon.client, pane.id, AgentState::Exited).await;
+
+        respawn(&daemon.client, pane.id, PaneRun::Agent).await;
+
+        // Its redraw reads working; `done` would hold, so idle is never reached.
+        in_state(&daemon.client, pane.id, AgentState::Idle).await;
     }
 
     mod resume_that_fails_at_once {

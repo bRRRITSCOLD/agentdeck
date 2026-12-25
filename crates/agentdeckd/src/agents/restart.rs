@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use agentdeck_core::ws::{Entity, ServerMessage};
-use agentdeck_core::{Agent, AgentState, PaneId, WorkspaceId};
+use agentdeck_core::{Agent, AgentState, PaneId};
 use tokio::sync::broadcast::{self, error::RecvError};
 
 use super::{codex, launch};
@@ -149,8 +149,11 @@ impl Restarter {
             })
             .await?;
         let feed = self.events.subscribe();
-        self.start(&pane, workspace, agent, argv, cwd.clone(), false)
-            .await?;
+        let launch = Launch {
+            resumes: resumed.is_some(),
+            ..Launch::pane(id, workspace, argv, cwd.clone())
+        };
+        self.start(&pane, launch, agent, false).await?;
         if let Some(agent) = resumed {
             self.fall_back_if_resume_fails(id, agent, cwd, feed);
         }
@@ -171,25 +174,22 @@ impl Restarter {
                 Ok((db::panes::get(c, id)?, workspace, launch.argv))
             })
             .await?;
-        self.start(&pane, workspace, Some(agent), argv, cwd, true)
-            .await?;
+        let launch = Launch::pane(id, workspace, argv, cwd);
+        self.start(&pane, launch, Some(agent), true).await?;
         Ok(pane)
     }
 
-    /// Spawns `argv` in `pane`, whose row is written, and tells clients. A `fresh` Codex has
-    /// its session found. A program that can't start leaves the pane exited.
+    /// Spawns `launch` in `pane`, whose row is written, and tells clients. A `fresh` Codex
+    /// has its session found. A program that can't start leaves the pane exited.
     async fn start(
         &self,
         pane: &Pane,
-        workspace: WorkspaceId,
+        launch: Launch,
         agent: Option<Agent>,
-        argv: Vec<String>,
-        cwd: PathBuf,
         fresh: bool,
     ) -> Result<(), RestartError> {
         let id = pane.id;
         let codex_agent = agent.filter(|_| fresh);
-        let launch = Launch::pane(id, workspace, argv, cwd);
         let codex_sessions = codex::sessions_before(codex_agent, &launch);
         let spawned = match agent {
             Some(agent) => self.terminals.spawn(id, launch, agent.as_str()),

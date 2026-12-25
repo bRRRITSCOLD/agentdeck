@@ -1,0 +1,23 @@
+# Writes resumed, resumed-thinking and resumed-replied.bytes: `codex resume` redrawing a
+# session's history (codex-cli 0.177.4), then a new turn in it. In a throwaway git repo <dir>,
+# first make a session with one turn: run codex with the flags below, submit `Reply with only
+# the word ok.`, wait for the reply, then `/exit`, which prints `codex resume <id>`. Then:
+#   script/record-pty.py --out DIR --steps resume.steps -- \
+#     codex resume <id> -a on-request -s read-only -c check_for_update_on_startup=false \
+#     -c 'projects.<dir>.trust_level="trusted"'
+# `check_for_update_on_startup=false` keeps the update prompt (OSC 7501 blocked) out.
+# The redrawn history, once the resume has settled at its prompt.
+wait Ask Codex 60
+sleep 5
+mark resumed
+# A new turn in the resumed session.
+send Reply with only the word ok.
+sleep 1
+send \r
+wait Working 30
+sleep 0.5
+mark resumed-thinking
+wait state=(idle|done) 90
+sleep 2
+mark resumed-replied
+end
