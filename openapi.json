@@ -379,6 +379,11 @@
             ],
             "description": "The agent: `claude` or `codex`."
           },
+          "folder": {
+            "description": "The folder it ran in, absolute: its working directory when it started being hosted. Claude Code finds a session only from there. Null when not known.",
+            "nullable": true,
+            "type": "string"
+          },
           "left_at": {
             "description": "When it left, RFC 3339: each time an agent leaves is told apart by it.",
             "type": "string"

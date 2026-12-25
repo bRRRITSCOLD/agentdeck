@@ -289,6 +289,36 @@ mod last_hosted {
     }
 
     #[tokio::test]
+    async fn should_record_the_folder_it_ran_in_wherever_the_shell_went_since() {
+        let daemon = TestDaemon::start().await;
+        let place = Place::new(&daemon).await;
+        let pane = shell(&daemon, &place).await;
+        run(&daemon.client, pane.id, "claude").await;
+        let hosted = hosting(&daemon.client, pane.id, Some(Agent::Claude)).await;
+        exit_agent(&daemon.client, pane.id).await;
+        left(&daemon.client, pane.id).await;
+
+        let elsewhere = daemon.new_dir("elsewhere");
+        run(
+            &daemon.client,
+            pane.id,
+            &format!("cd {}", elsewhere.display()),
+        )
+        .await;
+        eventually("the shell to move", || async {
+            let read = read(&daemon.client, pane.id).await;
+            (read.folder != hosted.folder).then_some(())
+        })
+        .await;
+
+        let last = read(&daemon.client, pane.id)
+            .await
+            .last_hosted
+            .expect("kept");
+        assert_eq!(last.folder.as_deref(), Some(hosted.folder.as_str()));
+    }
+
+    #[tokio::test]
     async fn should_find_the_session_file_a_typed_codex_wrote_for_its_folder() {
         let daemon = TestDaemon::start().await;
         let place = Place::new(&daemon).await;

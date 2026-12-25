@@ -509,6 +509,9 @@ pub struct LastHosted {
     pub session_id: Option<String>,
     /// When it left, RFC 3339: each time an agent leaves is told apart by it.
     pub left_at: String,
+    /// The folder it ran in, absolute: its working directory when it started being hosted.
+    /// Claude Code finds a session only from there. Null when not known.
+    pub folder: Option<String>,
 }
 
 /// `POST /v1/panes`.

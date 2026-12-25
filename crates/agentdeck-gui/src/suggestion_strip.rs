@@ -80,7 +80,7 @@ fn row(repository: &Repository, on_link: OnLink, on_not_now: OnNotNow, cx: &App)
             selector: format!("suggestion text {name}"),
             lead: LEAD,
             name: name.clone().into(),
-            tail: TAIL,
+            tail: TAIL.into(),
         },
         [
             RowAction {
@@ -109,7 +109,7 @@ pub struct Sentence {
     /// The name, in `font-weight.medium`.
     pub name: SharedString,
     /// What comes after the name, its own leading space included.
-    pub tail: &'static str,
+    pub tail: SharedString,
 }
 
 /// What a click on a [`RowAction`] does.
