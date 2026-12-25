@@ -5,6 +5,7 @@ use std::fs::{File, OpenOptions};
 use std::path::Path;
 use std::sync::Mutex;
 
+use agentdeck_core::log_file;
 use anyhow::Context as _;
 use tracing::Subscriber;
 use tracing_subscriber::EnvFilter;
@@ -57,11 +58,14 @@ pub(crate) fn subscriber(
     (subscriber, unopened)
 }
 
-/// `path` for appending, creating its dir first.
+/// `path` for appending, creating its dir first, and setting what it held aside once that is
+/// over [`log_file::MAX_BYTES`].
 fn open(path: &Path) -> anyhow::Result<File> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     }
+    log_file::cap(path, log_file::MAX_BYTES)
+        .with_context(|| format!("setting {} aside", path.display()))?;
     OpenOptions::new()
         .create(true)
         .append(true)
@@ -116,6 +120,24 @@ mod tests {
             let text = read(&path);
             assert!(text.starts_with("an earlier run\n"), "{text}");
             assert!(text.contains("this run"), "{text}");
+        }
+
+        #[test]
+        fn should_start_afresh_once_the_log_is_over_the_limit() {
+            let root = tempfile::tempdir().unwrap();
+            let path = log_file(&root);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let file = File::create(&path).unwrap();
+            file.set_len(agentdeck_core::log_file::MAX_BYTES + 1)
+                .unwrap();
+
+            let (subscriber, unopened) = subscriber(Some(&path), None);
+            tracing::subscriber::with_default(subscriber, || tracing::info!("this run"));
+
+            assert!(unopened.is_none(), "{unopened:?}");
+            assert!(read(&path).contains("this run"));
+            assert!(read(&path).len() < 200, "only this run's line");
+            assert!(agentdeck_core::log_file::previous(&path).exists());
         }
 
         #[test]
