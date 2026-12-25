@@ -122,6 +122,18 @@ pub enum DaemonError {
         /// Why the health check failed: the innermost error, or that it timed out.
         why: String,
     },
+    /// The started `agentdeckd` exited, and the directory its lock goes in is on a file system
+    /// this process can only read, as inside a sandbox.
+    #[error(
+        "can't start agentdeckd: {} is read-only to this process. A sandbox may make it so: \
+         start agentdeckd outside it first, or run agentdeck outside it",
+        dir.display()
+    )]
+    ReadOnly {
+        /// The read-only directory: `$XDG_RUNTIME_DIR/agentdeck`, or `$XDG_RUNTIME_DIR` while
+        /// that doesn't exist yet.
+        dir: PathBuf,
+    },
     /// The started `agentdeckd` is still running but never answered.
     #[error("{} didn't write {} in {START_TIMEOUT:?}", program.display(), daemon_json.display())]
     Timeout {
@@ -249,7 +261,7 @@ fn program(
 enum Probe {
     /// A daemon that answers `/v1/health`.
     Serves(Daemon),
-    /// A missing or unreadable file, or a pid that isn't running.
+    /// A missing or unreadable file, or a pid that isn't running while the lock is free.
     NoDaemon,
     /// A live pid that doesn't answer `/v1/health` within [`HEALTH_TIMEOUT`]: a refused
     /// connection, one a sandbox forbids, or no answer in time.
@@ -266,7 +278,12 @@ async fn probe(daemon_json: &Path) -> Probe {
     let Some(info) = read(daemon_json) else {
         return Probe::NoDaemon;
     };
-    if !alive(info.pid) {
+    if !may_run(
+        info.pid,
+        &daemon_json.with_file_name("lock"),
+        alive,
+        holds_lock,
+    ) {
         return Probe::NoDaemon;
     }
     let client = match crate::authenticated(&info.base_url(), &info.token) {
@@ -316,19 +333,66 @@ fn holds_lock(lock: &Path) -> bool {
     }
 }
 
+/// Whether the daemon with this pid may still run: its pid is alive, or this process can't see
+/// it while somebody holds `lock`. A sandbox with a pid namespace of its own hides every
+/// process outside it and their `/proc` entries, so there `kill(pid, 0)` finds no running
+/// daemon; only the lock tells.
+fn may_run(
+    pid: u32,
+    lock: &Path,
+    alive: impl FnOnce(u32) -> bool,
+    holds_lock: impl FnOnce(&Path) -> bool,
+) -> bool {
+    alive(pid) || holds_lock(lock)
+}
+
 /// What `daemon_json` holds; `None` when it is missing or unreadable.
 fn read(daemon_json: &Path) -> Option<DaemonInfo> {
     let text = std::fs::read_to_string(daemon_json).ok()?;
     serde_json::from_str(&text).ok()
 }
 
-/// Whether a process with this pid is running; one owned by another user still counts. A
+/// Whether a process with this pid is running, as far as `kill(pid, 0)` tells ([`found`]). A
 /// zombie doesn't: it has exited, though `kill(pid, 0)` finds it until its parent reaps it.
 fn alive(pid: u32) -> bool {
     let Ok(raw) = i32::try_from(pid) else {
         return false;
     };
-    matches!(kill(Pid::from_raw(raw), None), Ok(()) | Err(Errno::EPERM)) && !zombie(pid)
+    found(kill(Pid::from_raw(raw), None)) && !zombie(pid)
+}
+
+/// Whether `kill(pid, 0)`'s answer leaves the pid running. Only ESRCH says no process has it.
+/// EPERM is another user's process, and any other error (a sandbox's seccomp filter refusing
+/// the call) means this process can't check, so it counts as running.
+fn found(answer: nix::Result<()>) -> bool {
+    !matches!(answer, Err(Errno::ESRCH))
+}
+
+/// Why the started daemon exited before it served. [`DaemonError::ReadOnly`] when the
+/// daemon's runtime dir, or `$XDG_RUNTIME_DIR` while that is missing, is on a file system
+/// this process can only read, since the daemon can't take its lock there;
+/// [`DaemonError::Exited`] otherwise. `writable` is `access(dir, W_OK)`.
+fn exit_error(
+    program: PathBuf,
+    status: ExitStatus,
+    dir: &Path,
+    writable: impl Fn(&Path) -> nix::Result<()>,
+) -> DaemonError {
+    let answer = match writable(dir) {
+        Err(Errno::ENOENT) => dir.parent().map(|parent| (parent, writable(parent))),
+        answer => Some((dir, answer)),
+    };
+    match answer {
+        Some((dir, Err(Errno::EROFS))) => DaemonError::ReadOnly {
+            dir: dir.to_owned(),
+        },
+        _ => DaemonError::Exited { program, status },
+    }
+}
+
+/// `access(dir, W_OK)`.
+fn writable(dir: &Path) -> nix::Result<()> {
+    nix::unistd::access(dir, nix::unistd::AccessFlags::W_OK)
 }
 
 /// Whether `/proc/<pid>/stat` gives the process's state as `Z`. The command name before the
@@ -384,7 +448,12 @@ async fn start(program: &Path, daemon_json: &Path) -> Result<Daemon, DaemonError
         if Instant::now() >= deadline {
             let program = program.to_owned();
             return Err(match exited {
-                Some(status) => DaemonError::Exited { program, status },
+                Some(status) => exit_error(
+                    program,
+                    status,
+                    daemon_json.parent().unwrap_or(daemon_json),
+                    writable,
+                ),
                 None => DaemonError::Timeout {
                     program,
                     daemon_json: daemon_json.to_owned(),
@@ -638,6 +707,130 @@ mod tests {
             };
 
             assert_eq!(innermost(&err), "connection refused");
+        }
+    }
+
+    mod found {
+        use super::*;
+
+        #[test]
+        fn should_find_a_pid_the_signal_reaches() {
+            assert!(found(Ok(())));
+        }
+
+        #[test]
+        fn should_find_another_users_process() {
+            assert!(found(Err(Errno::EPERM)));
+        }
+
+        #[test]
+        fn should_find_a_pid_this_process_cant_check() {
+            // A sandbox's seccomp filter may refuse the call itself.
+            assert!(found(Err(Errno::ENOSYS)));
+        }
+
+        #[test]
+        fn should_not_find_a_pid_no_process_has() {
+            assert!(!found(Err(Errno::ESRCH)));
+        }
+    }
+
+    mod may_run {
+        use super::*;
+
+        const LOCK: &str = "/run/user/1000/agentdeck/lock";
+
+        #[test]
+        fn should_run_while_its_pid_is_alive() {
+            let runs = may_run(42, Path::new(LOCK), |_| true, |_| false);
+
+            assert!(runs);
+        }
+
+        #[test]
+        fn should_run_while_the_lock_is_held_though_its_pid_cant_be_seen() {
+            // A sandbox with its own pid namespace hides the daemon's pid and /proc entry.
+            let runs = may_run(
+                42,
+                Path::new(LOCK),
+                |_| false,
+                |lock| lock == Path::new(LOCK),
+            );
+
+            assert!(runs);
+        }
+
+        #[test]
+        fn should_not_run_once_its_pid_is_gone_and_the_lock_is_free() {
+            let runs = may_run(42, Path::new(LOCK), |_| false, |_| false);
+
+            assert!(!runs);
+        }
+    }
+
+    mod exit_error {
+        use super::*;
+        use std::os::unix::process::ExitStatusExt;
+
+        const DIR: &str = "/run/user/1000/agentdeck";
+
+        fn failed() -> ExitStatus {
+            ExitStatus::from_raw(1 << 8)
+        }
+
+        #[test]
+        fn should_say_the_runtime_dir_is_read_only() {
+            let err = exit_error("agentdeckd".into(), failed(), Path::new(DIR), |_| {
+                Err(Errno::EROFS)
+            });
+
+            assert!(
+                matches!(&err, DaemonError::ReadOnly { dir } if dir == Path::new(DIR)),
+                "{err:?}"
+            );
+            assert_eq!(
+                err.to_string(),
+                "can't start agentdeckd: /run/user/1000/agentdeck is read-only to this process. \
+                 A sandbox may make it so: start agentdeckd outside it first, or run \
+                 agentdeck outside it"
+            );
+        }
+
+        #[test]
+        fn should_check_the_runtime_dir_while_its_agentdeck_dir_is_missing() {
+            let err = exit_error(
+                "agentdeckd".into(),
+                failed(),
+                Path::new(DIR),
+                |dir| match dir.to_str() {
+                    Some(DIR) => Err(Errno::ENOENT),
+                    _ => Err(Errno::EROFS),
+                },
+            );
+
+            assert!(
+                matches!(&err, DaemonError::ReadOnly { dir } if dir == Path::new("/run/user/1000")),
+                "{err:?}"
+            );
+        }
+
+        #[test]
+        fn should_point_at_the_log_when_the_dir_is_writable() {
+            let err = exit_error("agentdeckd".into(), failed(), Path::new(DIR), |_| Ok(()));
+
+            assert!(matches!(err, DaemonError::Exited { .. }), "{err:?}");
+        }
+
+        #[test]
+        fn should_find_a_writable_temp_dir_writable() {
+            let err = exit_error(
+                "agentdeckd".into(),
+                failed(),
+                &std::env::temp_dir(),
+                writable,
+            );
+
+            assert!(matches!(err, DaemonError::Exited { .. }), "{err:?}");
         }
     }
 
