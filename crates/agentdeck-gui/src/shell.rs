@@ -125,6 +125,8 @@ pub struct Shell {
     _activation: Subscription,
     /// Opens and closes "Quit agentdeck?".
     quit_dialog: DialogHandle,
+    /// The focus log, while `RUST_LOG` turns on `agentdeck_gui::focus` (spec §11).
+    _focus_log: Vec<Subscription>,
     /// The panes whose agents ran when the quit dialog opened.
     quit_running: Vec<PaneId>,
     /// Whether the quit dialog's Don't ask again is ticked.
@@ -149,6 +151,7 @@ impl Shell {
         .detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        let focus_log = crate::focus::watch(&focus, window, cx);
         // A click on a notification's body focuses the window and shows what it is about.
         let this = cx.entity().downgrade();
         let handle = window.window_handle();
@@ -180,6 +183,7 @@ impl Shell {
             alerts: HashMap::new(),
             _activation: activation,
             quit_dialog: DialogHandle::new(false),
+            _focus_log: focus_log,
             quit_running: Vec::new(),
             dont_ask_again: false,
             stop_agents: false,

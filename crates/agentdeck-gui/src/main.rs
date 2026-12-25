@@ -9,6 +9,7 @@ mod connection;
 mod count;
 mod delete_workspace;
 mod edit_workspace;
+mod focus;
 mod frame;
 mod github;
 mod group_menu;
