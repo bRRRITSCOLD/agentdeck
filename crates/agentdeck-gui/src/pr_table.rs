@@ -20,7 +20,7 @@
 use std::rc::Rc;
 
 use agentdeck_client::types::PullRequest;
-use agentdeck_core::{PrState, WorkspaceId};
+use agentdeck_core::{PrState, ReviewState, WorkspaceId, Yours};
 use brrritscold_core_gpui::{
     ActiveTheme as _, Badge, BadgeVariant, Icon, IconName, Tooltip, TooltipContent,
 };
@@ -32,7 +32,7 @@ use gpui::{
     div, px,
 };
 
-use crate::table::{self, Columns, RowParts, SelectCell, UNREACHABLE};
+use crate::table::{self, Columns, ReviewCell, RowParts, SelectCell, UNREACHABLE};
 
 /// What a click on a row does in Select mode: toggle it.
 pub type OnToggle = Box<dyn Fn(&mut Window, &mut App) + 'static>;
@@ -346,10 +346,22 @@ pub fn row(
         .child(
             table::cell(Columns::REVIEW)
                 .debug_selector(move || format!("review {review}"))
-                .when_some(pr.review, |c, state| c.child(table::review(state, cx))),
+                .when_some(review_cell(pr), |c, cell| c.child(table::review(cell, cx))),
         )
         .child(kept(table::cell(Columns::MENU)).child(menu))
         .into_any_element()
+}
+
+/// What `pr`'s review cell shows (spec §11): **your review** while a review request names you
+/// and GitHub has no decision, none or one still required (yours is the more specific); else
+/// GitHub's review decision, if any. GitHub drops your request once you review, so the cell
+/// then shows the decision, or nothing.
+pub fn review_cell(pr: &PullRequest) -> Option<ReviewCell> {
+    let asked = pr.yours.contains(&Yours::ReviewRequested);
+    match pr.review {
+        None | Some(ReviewState::ReviewRequired) if asked => Some(ReviewCell::YourReview),
+        review => review.map(ReviewCell::Decision),
+    }
 }
 
 #[cfg(test)]
@@ -383,6 +395,54 @@ mod tests {
                 (IconName::GitPullRequest, s.foreground)
             );
         });
+    }
+
+    mod review_cell {
+        use agentdeck_core::{ReviewState, Yours};
+
+        use super::*;
+        use crate::table::ReviewCell;
+
+        fn pr(review: Option<ReviewState>, yours: Vec<Yours>) -> PullRequest {
+            PullRequest {
+                review,
+                yours,
+                ..pull_request(1, "acme/widgets")
+            }
+        }
+
+        #[test]
+        fn should_read_your_review_while_github_has_no_decision() {
+            let asked = pr(None, vec![Yours::ReviewRequested]);
+            assert_eq!(review_cell(&asked), Some(ReviewCell::YourReview));
+        }
+
+        #[test]
+        fn should_read_your_review_over_a_review_still_required() {
+            let asked = pr(
+                Some(ReviewState::ReviewRequired),
+                vec![Yours::Assigned, Yours::ReviewRequested],
+            );
+            assert_eq!(review_cell(&asked), Some(ReviewCell::YourReview));
+        }
+
+        #[test]
+        fn should_show_githubs_decision_once_there_is_one() {
+            for decision in [ReviewState::Approved, ReviewState::ChangesRequested] {
+                let decided = pr(Some(decision), vec![Yours::ReviewRequested]);
+                assert_eq!(review_cell(&decided), Some(ReviewCell::Decision(decision)));
+            }
+        }
+
+        #[test]
+        fn should_show_githubs_review_alone_when_none_is_asked_of_you() {
+            let required = pr(Some(ReviewState::ReviewRequired), vec![Yours::Authored]);
+            assert_eq!(
+                review_cell(&required),
+                Some(ReviewCell::Decision(ReviewState::ReviewRequired))
+            );
+            assert_eq!(review_cell(&pr(None, vec![Yours::Authored])), None);
+        }
     }
 
     #[test]
