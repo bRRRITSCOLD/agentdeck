@@ -352,6 +352,9 @@ pub mod types {
     pub struct LastHosted {
         ///The agent: `claude` or `codex`.
         pub agent: agentdeck_core::Agent,
+        ///The folder it ran in, absolute: its working directory when it started being hosted. Claude Code finds a session only from there. Null when not known.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub folder: ::std::option::Option<::std::string::String>,
         ///When it left, RFC 3339: each time an agent leaves is told apart by it.
         pub left_at: ::std::string::String,
         ///The session it ran, when found: the one its command line named (`--resume <id>`, `--session-id <id>`, `codex resume <id>`), else the newest session file it wrote for its folder while hosted. Always a UUID; null when none was found.
@@ -1822,6 +1825,10 @@ pub mod types {
         #[derive(Clone, Debug)]
         pub struct LastHosted {
             agent: ::std::result::Result<agentdeck_core::Agent, ::std::string::String>,
+            folder: ::std::result::Result<
+                ::std::option::Option<::std::string::String>,
+                ::std::string::String,
+            >,
             left_at: ::std::result::Result<::std::string::String, ::std::string::String>,
             session_id: ::std::result::Result<
                 ::std::option::Option<::std::string::String>,
@@ -1832,6 +1839,7 @@ pub mod types {
             fn default() -> Self {
                 Self {
                     agent: Err("no value supplied for agent".to_string()),
+                    folder: Ok(Default::default()),
                     left_at: Err("no value supplied for left_at".to_string()),
                     session_id: Ok(Default::default()),
                 }
@@ -1846,6 +1854,16 @@ pub mod types {
                 self.agent = value
                     .try_into()
                     .map_err(|e| format!("error converting supplied value for agent: {e}"));
+                self
+            }
+            pub fn folder<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.folder = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for folder: {e}"));
                 self
             }
             pub fn left_at<T>(mut self, value: T) -> Self
@@ -1876,6 +1894,7 @@ pub mod types {
             ) -> ::std::result::Result<Self, super::error::ConversionError> {
                 Ok(Self {
                     agent: value.agent?,
+                    folder: value.folder?,
                     left_at: value.left_at?,
                     session_id: value.session_id?,
                 })
@@ -1885,6 +1904,7 @@ pub mod types {
             fn from(value: super::LastHosted) -> Self {
                 Self {
                     agent: Ok(value.agent),
+                    folder: Ok(value.folder),
                     left_at: Ok(value.left_at),
                     session_id: Ok(value.session_id),
                 }

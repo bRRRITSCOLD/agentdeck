@@ -251,12 +251,14 @@ impl Terminals {
             }
         };
         let agent = run.agent;
+        let folder = Some(run.cwd.to_string_lossy().into_owned());
         let looking = tokio::task::spawn_blocking(move || hosted::session(&run, &homes, &claimed));
         let session_id = looking.await.ok().flatten();
         let last = LastHosted {
             agent,
             session_id,
             left_at: db::now(),
+            folder,
         };
         if pane.set_last_hosted(hosting, last) {
             tracing::info!("pane {} hosted {agent} last", pane.id());

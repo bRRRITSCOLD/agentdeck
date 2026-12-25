@@ -36,7 +36,7 @@ use std::sync::Arc;
 use agentdeck_client::types::{Pane, PaneRun, Tab};
 use agentdeck_client::ws;
 use agentdeck_core::ws::{Entity as Changed, ServerMessage};
-use agentdeck_core::{Agent, AgentState, Layout, PaneId, SplitDirection, TabId, WorkspaceId};
+use agentdeck_core::{AgentState, Layout, PaneId, SplitDirection, TabId, WorkspaceId};
 use brrritscold_core_gpui::{
     ActiveTheme as _, AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
     AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, Button,
@@ -373,10 +373,22 @@ impl WorkspaceView {
                     return;
                 };
                 let (agent, id) = (last.agent, pane.id);
-                let Some(command) = crate::pane::resume_command(last) else {
+                let Some(command) = crate::pane::resume_command(last, &pane.folder) else {
                     return;
                 };
-                self.resume_hosted(&view, id, command, agent, window, cx);
+                let failure = format!("Couldn't resume {}", agent_name(agent));
+                self.resume_hosted(&view, id, command, failure, window, cx);
+            }
+            PaneRequest::StartHostedFresh => {
+                let Some(last) = crate::pane::hosted_exit(pane) else {
+                    return;
+                };
+                let (agent, id) = (last.agent, pane.id);
+                let Some(command) = crate::pane::fresh_command(last, &pane.folder) else {
+                    return;
+                };
+                let failure = format!("Couldn't start {}", agent_name(agent));
+                self.resume_hosted(&view, id, command, failure, window, cx);
             }
             PaneRequest::OpenShell => {
                 let id = pane.id;
@@ -391,20 +403,20 @@ impl WorkspaceView {
         }
     }
 
-    /// Types `command`, `agent`'s resume command, into shell `pane` (shown by `view`) and
-    /// submits it, then focuses the pane, whose shell then hosts the agent (spec §11). A failure
-    /// toasts why and shows the pane's hosted agent exited strip again.
+    /// Types `command`, which resumes or starts the agent the shell hosted last, into shell
+    /// `pane` (shown by `view`) and submits it, then focuses the pane, whose shell then hosts
+    /// the agent (spec §11). A failure toasts `failure` with why and shows the pane's hosted
+    /// agent exited strip again.
     fn resume_hosted(
         &mut self,
         view: &Entity<PaneView>,
         pane: PaneId,
         command: String,
-        agent: Agent,
+        failure: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let typing = self.api.submit_input(pane, command, cx);
-        let failure = format!("Couldn't resume {}", agent_name(agent));
         let shown = view.downgrade();
         cx.spawn_in(window, async move |this, cx| {
             let Err(err) = typing.await else {
@@ -972,7 +984,7 @@ mod tests {
 
     use agentdeck_client::types::Pane;
     use agentdeck_client::ws::{Event, Remote};
-    use agentdeck_core::{AgentState, Ratio};
+    use agentdeck_core::{Agent, AgentState, Ratio};
     use brrritscold_core_gpui::{Root, Theme, ThemePreference};
     use gpui::{TestAppContext, VisualTestContext};
 
@@ -2426,6 +2438,7 @@ mod tests {
                     agent,
                     session_id: session.map(str::to_owned),
                     left_at: left_at.into(),
+                    folder: None,
                 }),
                 state: AgentState::Unknown,
                 ..shell_pane(7, id(1))
@@ -2526,6 +2539,61 @@ mod tests {
             );
             assert!(!shows_strip(&harness, cx), "the strip goes");
             assert_eq!(harness.focused(cx), Some(id(7)));
+        }
+
+        /// `pane` whose hosted agent ran in `folder`.
+        fn ran_in(pane: Pane, folder: &str) -> Pane {
+            let last = pane.last_hosted.clone().expect("a hosted agent left");
+            Pane {
+                last_hosted: Some(LastHosted {
+                    folder: Some(folder.into()),
+                    ..last
+                }),
+                ..pane
+            }
+        }
+
+        #[gpui::test]
+        fn should_cd_into_the_agents_folder_first_once_the_shell_left_it(cx: &mut TestAppContext) {
+            let folder = env!("CARGO_MANIFEST_DIR");
+            let (harness, cx) = open(ran_in(claude_left(), folder), cx);
+
+            click(&harness, "resume hosted", cx);
+
+            assert_eq!(
+                inputs(&harness),
+                [(id(7), format!("cd {folder} && claude --resume {SESSION}"))]
+            );
+        }
+
+        #[gpui::test]
+        fn should_offer_a_fresh_start_once_the_agents_folder_is_gone(cx: &mut TestAppContext) {
+            let gone = concat!(env!("CARGO_MANIFEST_DIR"), "/no-such-folder");
+            let (harness, cx) = open(ran_in(claude_left(), gone), cx);
+            harness.draw(cx);
+            assert!(cx.debug_bounds("resume hosted").is_none(), "no Resume");
+
+            click(&harness, "start fresh hosted", cx);
+
+            assert_eq!(inputs(&harness), [(id(7), "claude".to_owned())]);
+            assert!(!shows_strip(&harness, cx), "the strip goes");
+            assert_eq!(harness.focused(cx), Some(id(7)));
+        }
+
+        #[gpui::test]
+        fn should_toast_and_offer_it_again_when_the_fresh_start_fails(cx: &mut TestAppContext) {
+            let gone = concat!(env!("CARGO_MANIFEST_DIR"), "/no-such-folder");
+            let (harness, cx) = open(ran_in(claude_left(), gone), cx);
+            harness.api.fail_next("pane 7's process has exited");
+
+            click(&harness, "start fresh hosted", cx);
+
+            let shown = cx.update(|_, cx| crate::notice::shown(cx));
+            assert_eq!(
+                shown.last().expect("a toast").title,
+                "Couldn't start Claude Code"
+            );
+            assert!(shows_strip(&harness, cx));
         }
 
         #[gpui::test]
