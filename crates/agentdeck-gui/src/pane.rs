@@ -18,6 +18,7 @@
 //! shell?", then Resume · Dismiss. Resume asks the workspace to type the agent's resume
 //! command into the shell; Dismiss hides the strip until an agent leaves again.
 
+use std::path::Path;
 use std::rc::Rc;
 
 use agentdeck_client::types::{LastHosted, Pane};
@@ -92,8 +93,14 @@ pub fn shown_title(live: Option<&str>, pane: &Pane, left: Option<&str>) -> Share
     program.unwrap_or("shell").to_owned().into()
 }
 
-/// What the hosted agent exited strip says after the agent's name.
-pub const EXITED_TAIL: &str = "\u{a0}exited. Resume its session in this shell?";
+/// What the hosted agent exited strip says after the agent's name: it offers to resume the
+/// session, or, once the folder the agent ran in is `gone`, says why it can't.
+pub fn exited_tail(gone: Option<&str>) -> String {
+    match gone {
+        None => "\u{a0}exited. Resume its session in this shell?".to_owned(),
+        Some(folder) => format!("\u{a0}exited, but {folder} is gone, so its session can't resume."),
+    }
+}
 
 /// The agent a shell pane hosted last, while the pane offers to resume it (spec §11): a
 /// shell pane whose shell runs and that hosts no agent now. Dismissing it is the view's.
@@ -104,19 +111,55 @@ pub fn hosted_exit(pane: &Pane) -> Option<&LastHosted> {
         .flatten()
 }
 
-/// What Resume types into the shell for the agent that left: `claude --resume <id>` or `codex
-/// resume <id>` on its session; with none known, `claude --continue` or `codex resume
-/// --last`, the latest session in the shell's folder. Only a UUID is typed as a session.
-pub fn resume_command(last: &LastHosted) -> Option<String> {
+/// The folder the agent that left ran in, once it no longer exists, so its session can't
+/// resume there.
+pub fn gone_folder(last: &LastHosted) -> Option<&str> {
+    (last.folder.as_deref()).filter(|folder| !Path::new(folder).is_dir())
+}
+
+/// What Resume types into the shell, in `shell_folder` now, for the agent that left: `claude
+/// --resume <id>` or `codex resume <id>` on its session; with none known, `claude --continue`
+/// or `codex resume --last`, the latest session in the folder. Only a UUID is typed as a
+/// session. Once the shell has left the folder the agent ran in, it `cd`s back there first,
+/// since Claude Code finds a session only from its folder and Codex would ask which to use.
+pub fn resume_command(last: &LastHosted, shell_folder: &str) -> Option<String> {
     let session = (last.session_id.as_deref())
         .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-'));
-    Some(match (last.agent, session) {
+    let resume = match (last.agent, session) {
         (Agent::Claude, Some(id)) => format!("claude --resume {id}"),
         (Agent::Claude, None) => "claude --continue".to_owned(),
         (Agent::Codex, Some(id)) => format!("codex resume {id}"),
         (Agent::Codex, None) => "codex resume --last".to_owned(),
         (Agent::Other, _) => return None,
+    };
+    Some(match last.folder.as_deref() {
+        Some(folder) if folder != shell_folder => format!("cd {} && {resume}", quoted(folder)),
+        _ => resume,
     })
+}
+
+/// What Start fresh types into the shell, in `shell_folder` now, for the agent that left, once
+/// the folder it ran in is gone: `claude` or `codex`, after a `cd ~` while the shell is still
+/// in that folder, where the agent can't start either.
+pub fn fresh_command(last: &LastHosted, shell_folder: &str) -> Option<String> {
+    let agent = match last.agent {
+        Agent::Claude => "claude",
+        Agent::Codex => "codex",
+        Agent::Other => return None,
+    };
+    Some(match last.folder.as_deref() {
+        Some(folder) if folder == shell_folder => format!("cd ~ && {agent}"),
+        _ => agent.to_owned(),
+    })
+}
+
+/// `word` as one shell word: as it is when the shell would read it so, else single-quoted.
+fn quoted(word: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+,:@%".contains(c);
+    if !word.is_empty() && word.chars().all(plain) {
+        return word.to_owned();
+    }
+    format!("'{}'", word.replace('\'', "'\\''"))
 }
 
 /// What a pane's header menu asks of the workspace holding it.
@@ -135,6 +178,9 @@ pub enum PaneRequest {
     /// Type the resume command of the agent it hosted last into its shell: a shell pane's
     /// hosted agent exited strip ([`hosted_exit`]).
     ResumeHosted,
+    /// Start the agent it hosted last afresh in its shell, the folder it ran in being gone:
+    /// the same strip ([`gone_folder`]).
+    StartHostedFresh,
 }
 
 /// The buttons an exited agent pane's header offers, in order: Restart agent, then Open shell
@@ -286,10 +332,11 @@ impl PaneView {
         cx.notify();
     }
 
-    /// Hides the strip and asks the workspace to resume the agent in the shell.
-    pub fn resume_hosted(&mut self, cx: &mut Context<Self>) {
+    /// Hides the strip and asks the workspace for `request`: to resume the agent in the shell,
+    /// or to start it afresh there.
+    pub fn resume_hosted(&mut self, request: PaneRequest, cx: &mut Context<Self>) {
         self.dismiss_hosted_exit(cx);
-        self.request(PaneRequest::ResumeHosted, cx);
+        self.request(request, cx);
     }
 
     /// Shows the strip again after a resume that failed.
@@ -300,13 +347,22 @@ impl PaneView {
 
     /// The hosted agent exited strip (Penpot "Pane · hosted agent exited"): a
     /// `SuggestionRow` with an `Info` icon, padded `space.3` across. Tests find it as `hosted
-    /// exit`, its text as `hosted exit text` and its buttons as `resume hosted` and `dismiss
-    /// hosted`.
+    /// exit`, its text as `hosted exit text` and its buttons as `resume hosted` (`start fresh
+    /// hosted` once the agent's folder is gone) and `dismiss hosted`.
     fn hosted_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let last = self.hosted_exit()?;
+        let gone = gone_folder(last);
         let this = cx.entity().downgrade();
         let resume = this.clone();
         let id = self.pane.id;
+        let (label, selector, request) = match gone {
+            None => ("Resume", "resume hosted", PaneRequest::ResumeHosted),
+            Some(_) => (
+                "Start fresh",
+                "start fresh hosted",
+                PaneRequest::StartHostedFresh,
+            ),
+        };
         let row = suggestion_row(
             "hosted exit row".into(),
             IconName::Info,
@@ -314,15 +370,15 @@ impl PaneView {
                 selector: "hosted exit text".into(),
                 lead: "",
                 name: agent_name(last.agent).into(),
-                tail: EXITED_TAIL,
+                tail: exited_tail(gone).into(),
             },
             [
                 RowAction {
                     id: format!("resume-hosted-{id}").into(),
-                    label: "Resume",
-                    selector: "resume hosted".into(),
+                    label,
+                    selector: selector.into(),
                     on_click: Rc::new(move |_, cx| {
-                        let _ = resume.update(cx, |pane, cx| pane.resume_hosted(cx));
+                        let _ = resume.update(cx, |pane, cx| pane.resume_hosted(request, cx));
                     }),
                 },
                 RowAction {
@@ -558,6 +614,15 @@ mod tests {
             agent,
             session_id: session_id.map(str::to_owned),
             left_at: "2026-11-27T10:00:00Z".into(),
+            folder: None,
+        }
+    }
+
+    /// `last` having run in `folder`.
+    fn ran_in(last: LastHosted, folder: &str) -> LastHosted {
+        LastHosted {
+            folder: Some(folder.into()),
+            ..last
         }
     }
 
@@ -565,13 +630,42 @@ mod tests {
         use super::*;
 
         #[test]
+        fn should_cd_into_the_agents_folder_first_once_the_shell_left_it() {
+            assert_eq!(
+                resume_command(&ran_in(last(Agent::Claude, Some(SESSION)), "/w/app"), "/w")
+                    .unwrap(),
+                format!("cd /w/app && claude --resume {SESSION}")
+            );
+            assert_eq!(
+                resume_command(&ran_in(last(Agent::Codex, None), "/w/app"), "/w").unwrap(),
+                "cd /w/app && codex resume --last"
+            );
+        }
+
+        #[test]
+        fn should_not_cd_while_the_shell_is_in_the_agents_folder() {
+            assert_eq!(
+                resume_command(&ran_in(last(Agent::Claude, Some(SESSION)), "/w"), "/w").unwrap(),
+                format!("claude --resume {SESSION}")
+            );
+        }
+
+        #[test]
+        fn should_quote_a_folder_the_shell_would_split_or_expand() {
+            assert_eq!(
+                resume_command(&ran_in(last(Agent::Claude, None), "/w/it's $HOME"), "/w").unwrap(),
+                "cd '/w/it'\\''s $HOME' && claude --continue"
+            );
+        }
+
+        #[test]
         fn should_resume_the_agents_session() {
             assert_eq!(
-                resume_command(&last(Agent::Claude, Some(SESSION))).unwrap(),
+                resume_command(&last(Agent::Claude, Some(SESSION)), "/w").unwrap(),
                 format!("claude --resume {SESSION}")
             );
             assert_eq!(
-                resume_command(&last(Agent::Codex, Some(SESSION))).unwrap(),
+                resume_command(&last(Agent::Codex, Some(SESSION)), "/w").unwrap(),
                 format!("codex resume {SESSION}")
             );
         }
@@ -579,11 +673,11 @@ mod tests {
         #[test]
         fn should_resume_the_folders_latest_session_without_a_known_one() {
             assert_eq!(
-                resume_command(&last(Agent::Claude, None)).unwrap(),
+                resume_command(&last(Agent::Claude, None), "/w").unwrap(),
                 "claude --continue"
             );
             assert_eq!(
-                resume_command(&last(Agent::Codex, None)).unwrap(),
+                resume_command(&last(Agent::Codex, None), "/w").unwrap(),
                 "codex resume --last"
             );
         }
@@ -591,14 +685,74 @@ mod tests {
         #[test]
         fn should_type_only_a_uuid_into_the_shell() {
             assert_eq!(
-                resume_command(&last(Agent::Claude, Some("x; rm -rf ~"))).unwrap(),
+                resume_command(&last(Agent::Claude, Some("x; rm -rf ~")), "/w").unwrap(),
                 "claude --continue"
             );
         }
 
         #[test]
         fn should_have_none_for_another_agent() {
-            assert_eq!(resume_command(&last(Agent::Other, None)), None);
+            assert_eq!(resume_command(&last(Agent::Other, None), "/w"), None);
+        }
+    }
+
+    mod fresh_command {
+        use super::*;
+
+        #[test]
+        fn should_start_the_agent_afresh_in_the_shells_folder() {
+            assert_eq!(
+                fresh_command(&ran_in(last(Agent::Claude, Some(SESSION)), "/gone"), "/w").unwrap(),
+                "claude"
+            );
+            assert_eq!(
+                fresh_command(&ran_in(last(Agent::Codex, None), "/gone"), "/w").unwrap(),
+                "codex"
+            );
+        }
+
+        #[test]
+        fn should_cd_home_first_while_the_shell_is_in_the_gone_folder() {
+            assert_eq!(
+                fresh_command(&ran_in(last(Agent::Claude, None), "/gone"), "/gone").unwrap(),
+                "cd ~ && claude"
+            );
+        }
+    }
+
+    mod gone_folder {
+        use super::*;
+
+        #[test]
+        fn should_name_the_agents_folder_once_it_no_longer_exists() {
+            let gone = concat!(env!("CARGO_MANIFEST_DIR"), "/no-such-folder");
+            assert_eq!(
+                gone_folder(&ran_in(last(Agent::Claude, None), gone)),
+                Some(gone)
+            );
+        }
+
+        #[test]
+        fn should_be_none_while_it_exists_or_isnt_known() {
+            let here = env!("CARGO_MANIFEST_DIR");
+            assert_eq!(gone_folder(&ran_in(last(Agent::Claude, None), here)), None);
+            assert_eq!(gone_folder(&last(Agent::Claude, None)), None);
+        }
+    }
+
+    mod exited_tail {
+        use super::*;
+
+        #[test]
+        fn should_offer_to_resume_or_say_why_it_cant() {
+            assert_eq!(
+                exited_tail(None),
+                "\u{a0}exited. Resume its session in this shell?"
+            );
+            assert_eq!(
+                exited_tail(Some("/w/app")),
+                "\u{a0}exited, but /w/app is gone, so its session can't resume."
+            );
         }
     }
 
