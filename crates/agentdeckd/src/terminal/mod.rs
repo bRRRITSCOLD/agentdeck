@@ -99,12 +99,12 @@ impl Terminals {
     }
 
     /// Starts `launch` as shell pane `id`, whose row the caller has already written: the
-    /// `shell` rules, or the rules of the agent it hosts while one is its foreground process
-    /// (spec §7).
+    /// `shell` rules, under which working → idle is no turn and publishes no `done`, or the
+    /// rules of the agent it hosts while one is its foreground process (spec §7).
     pub fn spawn_shell(&self, id: PaneId, launch: Launch) -> Result<(), SpawnError> {
         let dir = &self.shared.rules_dir;
         let rules = Rules::Shell {
-            shell: rules::load(dir, "shell"),
+            shell: rules::load(dir, "shell").for_shell(),
             agents: (HOSTABLE.iter())
                 .map(|agent| (*agent, rules::load(dir, agent.as_str())))
                 .collect(),

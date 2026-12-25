@@ -11,7 +11,8 @@ use super::rules::{Observation, RuleSet};
 /// - A new state is published only once it has held for the rules' settle time, so a short
 ///   flicker publishes nothing.
 /// - `working` turning `idle` publishes `done`, which holds until [`StateTracker::focus`] or
-///   until the screen shows another state.
+///   until the screen shows another state; under a shell's own rules ([`RuleSet::for_shell`])
+///   it publishes `idle`.
 /// - [`StateTracker::exit`] publishes `exited` at once, and nothing is published after it.
 #[derive(Debug, Clone)]
 pub struct StateTracker {
@@ -58,7 +59,7 @@ impl StateTracker {
             return None;
         }
         let next = match (self.published, seen) {
-            (AgentState::Working, AgentState::Idle) => AgentState::Done,
+            (AgentState::Working, AgentState::Idle) if self.rules.has_turns() => AgentState::Done,
             (_, seen) => seen,
         };
         Some(self.publish(next))
@@ -260,6 +261,38 @@ min_ms = 400
                 let mut tracker = tracker();
                 settle(&mut tracker, &blocked(), 0);
                 assert_eq!(settle(&mut tracker, &idle(), 1_000), Some(AgentState::Idle));
+            }
+
+            mod under_a_shells_rules {
+                use super::*;
+
+                fn shell_rules() -> RuleSet {
+                    RuleSet::from_toml(RULES).expect("parse").for_shell()
+                }
+
+                #[test]
+                fn should_publish_idle_not_done_when_working_turns_idle() {
+                    let mut tracker = StateTracker::new(shell_rules());
+                    settle(&mut tracker, &working(), 0);
+                    assert_eq!(settle(&mut tracker, &idle(), 1_000), Some(AgentState::Idle));
+                }
+
+                #[test]
+                fn should_publish_done_again_once_an_agents_rules_run() {
+                    let mut tracker = StateTracker::new(shell_rules());
+                    tracker.switch_rules(RuleSet::from_toml(RULES).expect("parse"));
+                    settle(&mut tracker, &working(), 0);
+                    assert_eq!(settle(&mut tracker, &idle(), 1_000), Some(AgentState::Done));
+                }
+
+                #[test]
+                fn should_publish_idle_not_done_once_back_from_an_agents_rules() {
+                    let mut tracker = tracker();
+                    settle(&mut tracker, &working(), 0);
+                    tracker.switch_rules(shell_rules());
+                    settle(&mut tracker, &working(), 1_000);
+                    assert_eq!(settle(&mut tracker, &idle(), 2_000), Some(AgentState::Idle));
+                }
             }
         }
 

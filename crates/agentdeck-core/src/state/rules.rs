@@ -190,6 +190,8 @@ pub struct RuleSet {
     process: Vec<String>,
     rules: Vec<Rule>,
     settle: Duration,
+    /// Whether working → idle is a finished turn, which publishes `done`; false for a shell's.
+    turns: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -263,7 +265,21 @@ impl RuleSet {
             process: file.process,
             rules,
             settle: Duration::from_millis(file.settle.min_ms),
+            turns: true,
         })
+    }
+
+    /// These rules as a shell pane's own (spec §7, done vs idle): a shell runs commands, not
+    /// turns, so under them working → idle publishes `idle`, never `done`.
+    pub fn for_shell(mut self) -> Self {
+        self.turns = false;
+        self
+    }
+
+    /// Whether working → idle under these rules is a finished turn, published as `done`: an
+    /// agent's rules, not a shell's ([`RuleSet::for_shell`]).
+    pub fn has_turns(&self) -> bool {
+        self.turns
     }
 
     /// The agent these rules are for, as the file's `agent` names it.
