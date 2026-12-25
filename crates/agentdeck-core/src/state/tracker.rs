@@ -81,11 +81,13 @@ impl StateTracker {
 
     /// Runs `rules` from now on, as when an agent starts or stops being hosted in a shell
     /// pane (spec §7): the state starts over at `unknown`, so what the old rules saw can't turn
-    /// into a `done` under the new ones. Returns `unknown` when the published state changed.
-    /// An exited pane stays exited.
-    pub fn switch_rules(&mut self, rules: RuleSet) -> Option<AgentState> {
+    /// into a `done` under the new ones. With `resuming`, the agent they are for is resuming a
+    /// session, as [`StateTracker::resumed`]; otherwise it isn't, whatever the old one was.
+    /// Returns `unknown` when the published state changed. An exited pane stays exited.
+    pub fn switch_rules(&mut self, rules: RuleSet, resuming: bool) -> Option<AgentState> {
         self.rules = rules;
         self.pending = None;
+        self.resuming = resuming;
         let starts_over = !matches!(self.published, AgentState::Unknown | AgentState::Exited);
         starts_over.then(|| self.publish(AgentState::Unknown))
     }
@@ -297,7 +299,7 @@ min_ms = 400
                 #[test]
                 fn should_publish_done_again_once_an_agents_rules_run() {
                     let mut tracker = StateTracker::new(shell_rules());
-                    tracker.switch_rules(RuleSet::from_toml(RULES).expect("parse"));
+                    tracker.switch_rules(RuleSet::from_toml(RULES).expect("parse"), false);
                     settle(&mut tracker, &working(), 0);
                     assert_eq!(settle(&mut tracker, &idle(), 1_000), Some(AgentState::Done));
                 }
@@ -306,7 +308,7 @@ min_ms = 400
                 fn should_publish_idle_not_done_once_back_from_an_agents_rules() {
                     let mut tracker = tracker();
                     settle(&mut tracker, &working(), 0);
-                    tracker.switch_rules(shell_rules());
+                    tracker.switch_rules(shell_rules(), false);
                     settle(&mut tracker, &working(), 1_000);
                     assert_eq!(settle(&mut tracker, &idle(), 2_000), Some(AgentState::Idle));
                 }
@@ -362,7 +364,7 @@ min_ms = 400
                 settle(&mut tracker, &working(), 0);
 
                 assert_eq!(
-                    tracker.switch_rules(always_idle()),
+                    tracker.switch_rules(always_idle(), false),
                     Some(AgentState::Unknown)
                 );
                 assert_eq!(tracker.state(), AgentState::Unknown);
@@ -372,7 +374,7 @@ min_ms = 400
             fn should_not_turn_the_old_rules_working_into_done() {
                 let mut tracker = tracker();
                 settle(&mut tracker, &working(), 0);
-                tracker.switch_rules(always_idle());
+                tracker.switch_rules(always_idle(), false);
 
                 assert_eq!(
                     settle(&mut tracker, &working(), 1_000),
@@ -381,8 +383,26 @@ min_ms = 400
             }
 
             #[test]
+            fn should_publish_idle_not_done_when_a_resume_it_switched_to_redraws() {
+                let mut tracker = tracker();
+                tracker.switch_rules(RuleSet::from_toml(RULES).expect("parse"), true);
+                settle(&mut tracker, &working(), 0);
+
+                assert_eq!(settle(&mut tracker, &idle(), 1_000), Some(AgentState::Idle));
+            }
+
+            #[test]
+            fn should_publish_done_again_once_switched_to_rules_that_dont_resume() {
+                let mut tracker = tracker().resumed();
+                tracker.switch_rules(RuleSet::from_toml(RULES).expect("parse"), false);
+                settle(&mut tracker, &working(), 0);
+
+                assert_eq!(settle(&mut tracker, &idle(), 1_000), Some(AgentState::Done));
+            }
+
+            #[test]
             fn should_publish_nothing_when_already_unknown() {
-                assert_eq!(tracker().switch_rules(always_idle()), None);
+                assert_eq!(tracker().switch_rules(always_idle(), false), None);
             }
 
             #[test]
@@ -390,7 +410,7 @@ min_ms = 400
                 let mut tracker = tracker();
                 tracker.exit();
 
-                assert_eq!(tracker.switch_rules(always_idle()), None);
+                assert_eq!(tracker.switch_rules(always_idle(), false), None);
                 assert_eq!(tracker.state(), AgentState::Exited);
             }
         }
