@@ -552,7 +552,7 @@ pub enum InputWhen {
     /// At once.
     #[default]
     Now,
-    /// Once the pane is idle, done or blocked; at once if it already is.
+    /// Once the pane is idle or done; at once if it already is.
     Idle,
 }
 

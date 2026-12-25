@@ -311,7 +311,7 @@ pub mod types {
         ///At once.
         #[serde(rename = "now")]
         Now,
-        ///Once the pane is idle, done or blocked; at once if it already is.
+        ///Once the pane is idle or done; at once if it already is.
         #[serde(rename = "idle")]
         Idle,
     }
@@ -4383,7 +4383,9 @@ impl Client {
     pub fn pane_delete(&self) -> builder::PaneDelete<'_> {
         builder::PaneDelete::new(self)
     }
-    ///Types text into the pane, as is or submitted (`submit`), now or once it is idle (`when`)
+    ///Types text into the pane, as is or submitted (`submit`), now or once it is idle or done
+    ///
+    ///(`when`).
     ///
     ///Sends a `POST` request to `/v1/panes/{id}/input`
     ///

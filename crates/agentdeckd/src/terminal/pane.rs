@@ -186,7 +186,8 @@ const FOLDER_EVERY: Duration = Duration::from_secs(1);
 pub enum When {
     /// At once.
     Now,
-    /// Once the pane's state is idle, done or blocked; at once if it already is.
+    /// Once the pane's state is idle or done; at once if it already is. Never while it is
+    /// blocked: typing into an agent's dialog could pick one of its options.
     Idle,
 }
 
@@ -195,10 +196,7 @@ impl When {
     fn accepts(self, state: AgentState) -> bool {
         match self {
             When::Now => true,
-            When::Idle => matches!(
-                state,
-                AgentState::Idle | AgentState::Done | AgentState::Blocked
-            ),
+            When::Idle => matches!(state, AgentState::Idle | AgentState::Done),
         }
     }
 }
@@ -644,8 +642,8 @@ impl Pane {
     }
 
     /// Takes one observation of the screen at `now` (the daemon's clock), publishing a new
-    /// state when one has settled and delivering queued input if it is idle. A shell pane
-    /// first checks which agent, if any, its foreground process makes it host, and whether
+    /// state when one has settled and delivering queued input if it is idle or done. A shell
+    /// pane first checks which agent, if any, its foreground process makes it host, and whether
     /// the shell itself is in front, whose own output isn't work (spec §7). Returns what
     /// changed, to persist.
     pub fn observe(&self, now: Duration) -> Observed {
@@ -1192,11 +1190,8 @@ mod tests {
         }
 
         #[test]
-        fn should_type_idle_input_while_idle_done_or_blocked() {
-            assert_eq!(
-                accepted(When::Idle),
-                [AgentState::Blocked, AgentState::Done, AgentState::Idle]
-            );
+        fn should_type_idle_input_while_idle_or_done() {
+            assert_eq!(accepted(When::Idle), [AgentState::Done, AgentState::Idle]);
         }
     }
 }

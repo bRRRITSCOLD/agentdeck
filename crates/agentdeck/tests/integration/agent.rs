@@ -185,7 +185,7 @@ mod agent_send {
 
         let stdout = env.ok(&["agent", "send", &pane, "hello"]);
 
-        assert_eq!(stdout, format!("queued until {pane} is idle\n"));
+        assert_eq!(stdout, format!("queued until {pane} is idle or done\n"));
         std::thread::sleep(std::time::Duration::from_millis(300));
         assert!(
             !env.ok(&["tail", &pane]).contains("hello"),

@@ -338,7 +338,8 @@ pub(crate) async fn pane_stop(
     }
 }
 
-/// Types text into the pane, as is or submitted (`submit`), now or once it is idle (`when`).
+/// Types text into the pane, as is or submitted (`submit`), now or once it is idle or done
+/// (`when`).
 #[endpoint { method = POST, path = "/v1/panes/{id}/input" }]
 pub(crate) async fn pane_input(
     rqctx: RequestContext<ApiContext>,

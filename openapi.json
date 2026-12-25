@@ -360,7 +360,7 @@
             "type": "string"
           },
           {
-            "description": "Once the pane is idle, done or blocked; at once if it already is.",
+            "description": "Once the pane is idle or done; at once if it already is.",
             "enum": [
               "idle"
             ],
@@ -1924,6 +1924,7 @@
     },
     "/v1/panes/{id}/input": {
       "post": {
+        "description": "(`when`).",
         "operationId": "pane_input",
         "parameters": [
           {
@@ -1964,7 +1965,7 @@
             "$ref": "#/components/responses/Error"
           }
         },
-        "summary": "Types text into the pane, as is or submitted (`submit`), now or once it is idle (`when`)."
+        "summary": "Types text into the pane, as is or submitted (`submit`), now or once it is idle or done"
       }
     },
     "/v1/panes/{id}/respawn": {

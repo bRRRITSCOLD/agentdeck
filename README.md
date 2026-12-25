@@ -58,7 +58,7 @@ In an agentdeck Pane, `agentdeck` is on your PATH and `$AGENTDECK_WORKSPACE` nam
 Ask GitHub (`gh`) for a pull request's diff, checks and reviews.
 ```
 
-To hand a running agent work, paste it into its Pane, or send it from a shell: `agentdeck agent send <pane> "<text>"` waits until the Pane is idle, then types the text and presses Enter (`--now` types it at once).
+To hand a running agent work, paste it into its Pane, or send it from a shell: `agentdeck agent send <pane> "<text>"` waits until the Pane is idle or done (never while it is blocked), then types the text and presses Enter (`--now` types it at once).
 
 agentdeck no longer has an MCP server: if you added one with an older `agentdeck mcp install`, remove it with `claude mcp remove --scope user agentdeck` and by deleting `[mcp_servers.agentdeck]` from `~/.codex/config.toml`.
 
