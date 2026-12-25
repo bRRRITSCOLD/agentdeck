@@ -79,12 +79,15 @@ Its log is `$XDG_STATE_HOME/agentdeck/agentdeckd.log`. `AGENTDECK_GITHUB_API`, `
 
 ### Desktop entry
 
-For GNOME to group the window and its notifications under one dock icon, and show the app's icon there, install the desktop file and the icons once (its `Exec=agentdeck-gui` needs the binary on your session's `PATH`):
+For GNOME to group the window and its notifications under one dock icon, and show the app's icon there, install the binaries (above), then the desktop file and the icons once:
 
 ```sh
-install -Dm644 packaging/agentdeck.desktop ~/.local/share/applications/agentdeck.desktop
+mkdir -p ~/.local/share/applications
+sed "s|^Exec=agentdeck-gui\$|Exec=$(command -v agentdeck-gui)|" packaging/agentdeck.desktop > ~/.local/share/applications/agentdeck.desktop
 mkdir -p ~/.local/share/icons && cp -r packaging/icons/hicolor ~/.local/share/icons/
 ```
+
+The `sed` writes the binary's full path into `Exec`. GNOME ignores a desktop file whose `Exec` program isn't on the session's `PATH`, and `~/.cargo/bin` usually isn't on it (only your shell's), so with the plain `Exec=agentdeck-gui` the window shows a generic icon.
 
 | Crate | Kind | |
 |---|---|---|
