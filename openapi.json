@@ -1608,6 +1608,31 @@
         "summary": "Where the GitHub token comes from, whose it is and what it may do, and whether an OAuth"
       }
     },
+    "/v1/github/auth/refresh": {
+      "post": {
+        "description": "after a 401, then answers as `GET /v1/github/auth`. Clients get `github_auth` when the source, the login or whether GitHub rejects the token changed. No PR sync runs.",
+        "operationId": "github_auth_refresh",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubAuthInfo"
+                }
+              }
+            },
+            "description": "successful operation"
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Reads the token's sources again and checks the token with GitHub (`viewer { login }`), as"
+      }
+    },
     "/v1/github/client-id": {
       "delete": {
         "operationId": "github_client_id_delete",

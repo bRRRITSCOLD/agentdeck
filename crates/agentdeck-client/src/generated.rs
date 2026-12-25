@@ -4232,6 +4232,20 @@ impl Client {
     pub fn github_auth_get(&self) -> builder::GithubAuthGet<'_> {
         builder::GithubAuthGet::new(self)
     }
+    ///Reads the token's sources again and checks the token with GitHub (`viewer { login }`), as
+    ///
+    ///after a 401, then answers as `GET /v1/github/auth`. Clients get `github_auth` when the source, the login or whether GitHub rejects the token changed. No PR sync runs.
+    ///
+    ///Sends a `POST` request to `/v1/github/auth/refresh`
+    ///
+    ///```ignore
+    ///let response = client.github_auth_refresh()
+    ///    .send()
+    ///    .await;
+    ///```
+    pub fn github_auth_refresh(&self) -> builder::GithubAuthRefresh<'_> {
+        builder::GithubAuthRefresh::new(self)
+    }
     ///Saves the OAuth client ID Sign in with GitHub uses in the system keyring. Write-only: no
     ///
     ///route reads it back. A blank one is 400 `invalid_client_id`; no keyring is 503 `no_keyring`.
@@ -4880,6 +4894,57 @@ pub mod builder {
                 .build()?;
             let info = OperationInfo {
                 operation_id: "github_auth_get",
+            };
+            client.pre(&mut request, &info).await?;
+            let result = client.exec(request, &info).await;
+            client.post(&result, &info).await?;
+            let response = result?;
+            match response.status().as_u16() {
+                200u16 => ResponseValue::from_response(response).await,
+                400u16..=499u16 => Err(Error::ErrorResponse(
+                    ResponseValue::from_response(response).await?,
+                )),
+                500u16..=599u16 => Err(Error::ErrorResponse(
+                    ResponseValue::from_response(response).await?,
+                )),
+                _ => Err(Error::UnexpectedResponse(response)),
+            }
+        }
+    }
+    ///Builder for [`Client::github_auth_refresh`]
+    ///
+    ///[`Client::github_auth_refresh`]: super::Client::github_auth_refresh
+    #[derive(Debug, Clone)]
+    pub struct GithubAuthRefresh<'a> {
+        client: &'a super::Client,
+    }
+    impl<'a> GithubAuthRefresh<'a> {
+        pub fn new(client: &'a super::Client) -> Self {
+            Self { client: client }
+        }
+        ///Sends a `POST` request to `/v1/github/auth/refresh`
+        pub async fn send(
+            self,
+        ) -> Result<ResponseValue<types::GithubAuthInfo>, Error<types::Error>> {
+            let Self { client } = self;
+            let url = format!("{}/v1/github/auth/refresh", client.baseurl,);
+            let mut header_map = ::reqwest::header::HeaderMap::with_capacity(1usize);
+            header_map.append(
+                ::reqwest::header::HeaderName::from_static("api-version"),
+                ::reqwest::header::HeaderValue::from_static(super::Client::api_version()),
+            );
+            #[allow(unused_mut)]
+            let mut request = client
+                .client
+                .post(url)
+                .header(
+                    ::reqwest::header::ACCEPT,
+                    ::reqwest::header::HeaderValue::from_static("application/json"),
+                )
+                .headers(header_map)
+                .build()?;
+            let info = OperationInfo {
+                operation_id: "github_auth_refresh",
             };
             client.pre(&mut request, &info).await?;
             let result = client.exec(request, &info).await;

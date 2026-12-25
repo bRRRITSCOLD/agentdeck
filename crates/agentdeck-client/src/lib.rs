@@ -6,11 +6,12 @@
 //! [`ws::open`] opens its WebSocket. [`ApiError`] turns a failed call into what the daemon
 //! said; [`panes`] holds the pane operations that take more than one call, [`prs`] and
 //! [`repositories`] read the pull requests and Repositories as the GUI shows them,
-//! [`workspaces`] makes and edits Workspaces with their Links, and [`settings`] names settings
-//! by dotted key.
+//! [`workspaces`] makes and edits Workspaces with their Links, [`settings`] names settings
+//! by dotted key, and [`github`] checks the GitHub sign-in again.
 
 pub mod daemon;
 pub mod error;
+pub mod github;
 pub mod panes;
 pub mod prs;
 pub mod repositories;

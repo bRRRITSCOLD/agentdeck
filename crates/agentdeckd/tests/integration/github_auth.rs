@@ -262,6 +262,90 @@ mod get_v1_github_auth {
     }
 }
 
+mod post_v1_github_auth_refresh {
+    use super::*;
+
+    /// A daemon whose token comes from the stub `gh`, logged in with `token`.
+    async fn gh_daemon(github: &MockServer, token: Option<&str>) -> TestDaemon {
+        let dirs = tempfile::tempdir().expect("a temp dir");
+        set_gh_token(dirs.path(), token);
+        set_daemon_env(dirs.path(), &[("AGENTDECK_KEYRING", "memory")]);
+        let daemon = TestDaemon::start_with_github(dirs, &github.url("/graphql")).await;
+        sync(&daemon).await;
+        daemon
+    }
+
+    async fn refresh(daemon: &TestDaemon) -> GithubAuthInfo {
+        let response = (daemon.client.github_auth_refresh().send().await).expect("refresh");
+        assert_eq!(response.status().as_u16(), 200);
+        response.into_inner()
+    }
+
+    #[tokio::test]
+    async fn should_read_a_gh_logout_at_once_without_a_sync_200() {
+        let github = MockServer::start_async().await;
+        mock_viewer(&github, TOKEN, "octocat", Some("repo"));
+        let listing = mock_search(&github, TOKEN, &[crate::support::github::Pr::open(7)]);
+        let daemon = gh_daemon(&github, Some(TOKEN)).await;
+        let synced = listing.list.calls();
+        set_gh_token(daemon.root(), None);
+        assert_eq!(
+            auth(&daemon).await.source,
+            TokenSource::Gh,
+            "not until asked"
+        );
+
+        let refreshed = refresh(&daemon).await;
+
+        assert_eq!(
+            (refreshed.source, refreshed.login),
+            (TokenSource::None, None)
+        );
+        assert_eq!(auth(&daemon).await.source, TokenSource::None);
+        assert_eq!(listing.list.calls(), synced, "no sync");
+    }
+
+    #[tokio::test]
+    async fn should_read_a_gh_login_at_once_200() {
+        let github = MockServer::start_async().await;
+        mock_viewer(&github, TOKEN, "octocat", Some("repo"));
+        let daemon = gh_daemon(&github, None).await;
+        set_gh_token(daemon.root(), Some(TOKEN));
+
+        let refreshed = refresh(&daemon).await;
+
+        assert_eq!(refreshed.source, TokenSource::Gh);
+        assert_eq!(refreshed.login.as_deref(), Some("octocat"));
+    }
+
+    #[tokio::test]
+    async fn should_tell_websocket_clients_when_the_sign_in_changed_200() {
+        let github = MockServer::start_async().await;
+        mock_viewer(&github, TOKEN, "octocat", Some("repo"));
+        let daemon = gh_daemon(&github, Some(TOKEN)).await;
+        let mut ws = Ws::connect(&daemon).await;
+        set_gh_token(daemon.root(), None);
+
+        refresh(&daemon).await;
+
+        assert_eq!(github_auth_event(&mut ws).await, (None, None));
+    }
+
+    #[tokio::test]
+    async fn should_tell_no_one_when_nothing_changed_200() {
+        let github = MockServer::start_async().await;
+        mock_viewer(&github, TOKEN, "octocat", Some("repo"));
+        let daemon = gh_daemon(&github, Some(TOKEN)).await;
+        let mut ws = Ws::connect(&daemon).await;
+
+        let refreshed = refresh(&daemon).await;
+
+        assert_eq!(refreshed.login.as_deref(), Some("octocat"));
+        let event = ws.quiet_for(Duration::from_millis(300)).await;
+        assert!(event.is_none(), "{event:?}");
+    }
+}
+
 mod put_v1_github_token {
     use super::*;
 
