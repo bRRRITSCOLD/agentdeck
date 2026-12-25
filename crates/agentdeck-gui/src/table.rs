@@ -286,22 +286,45 @@ pub fn checks(state: ChecksState) -> Checks {
     Checks::new(mark).label(word).spin(false)
 }
 
-/// The review cell: a badge in the review colour (spec §11), or muted text while one is
-/// still required.
-pub fn review(state: ReviewState, cx: &App) -> AnyElement {
-    match state {
-        ReviewState::Approved => Badge::new()
-            .variant(BadgeVariant::Success)
-            .label("approved")
-            .into_any_element(),
-        ReviewState::ChangesRequested => Badge::new()
-            .variant(BadgeVariant::Warning)
-            .label("changes requested")
-            .into_any_element(),
-        ReviewState::ReviewRequired => div()
+/// What a PR's review cell shows (spec §11): GitHub's review decision, or that your review is
+/// asked for while GitHub has none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReviewCell {
+    /// GitHub's review decision.
+    Decision(ReviewState),
+    /// A review request names you, and GitHub has no decision yet.
+    YourReview,
+}
+
+/// The words a review cell reads.
+pub fn review_label(cell: ReviewCell) -> &'static str {
+    match cell {
+        ReviewCell::Decision(ReviewState::Approved) => "approved",
+        ReviewCell::Decision(ReviewState::ChangesRequested) => "changes requested",
+        ReviewCell::Decision(ReviewState::ReviewRequired) => "review required",
+        ReviewCell::YourReview => "your review",
+    }
+}
+
+/// The review cell: a badge in the review colour (spec §11; Penpot "Screens · Main" → "Pull
+/// requests"), or muted text while a review is still required of someone else.
+pub fn review(cell: ReviewCell, cx: &App) -> AnyElement {
+    let label = review_label(cell);
+    let badge = |variant| {
+        Badge::new()
+            .variant(variant)
+            .label(label)
+            .into_any_element()
+    };
+    match cell {
+        ReviewCell::Decision(ReviewState::Approved) => badge(BadgeVariant::Success),
+        ReviewCell::Decision(ReviewState::ChangesRequested) | ReviewCell::YourReview => {
+            badge(BadgeVariant::Warning)
+        }
+        ReviewCell::Decision(ReviewState::ReviewRequired) => div()
             .text_size(font_size::XS)
             .text_color(cx.theme().semantic().muted_foreground)
-            .child("review required")
+            .child(label)
             .into_any_element(),
     }
 }
@@ -328,6 +351,30 @@ pub fn close_error_mark(selector: String, cx: &App) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod review_label {
+        use super::*;
+
+        #[test]
+        fn should_name_each_review_as_its_cell_reads() {
+            let labels = [
+                ReviewCell::Decision(ReviewState::Approved),
+                ReviewCell::Decision(ReviewState::ChangesRequested),
+                ReviewCell::Decision(ReviewState::ReviewRequired),
+                ReviewCell::YourReview,
+            ]
+            .map(review_label);
+            assert_eq!(
+                labels,
+                [
+                    "approved",
+                    "changes requested",
+                    "review required",
+                    "your review"
+                ]
+            );
+        }
+    }
 
     mod checks {
         use gpui::TestAppContext;
