@@ -21,6 +21,7 @@ mod text_enum;
 pub mod daemon;
 pub mod id;
 pub mod layout;
+pub mod log_file;
 pub mod opener;
 pub mod pane;
 pub mod pr;
