@@ -255,6 +255,64 @@ mod agentdeckd {
         }
 
         #[tokio::test]
+        async fn should_log_a_failed_request_and_no_successful_one() {
+            let daemon = TestDaemon::start().await;
+            daemon.client.health().send().await.expect("health");
+            let missing: agentdeck_core::PaneId = "00000000-0000-4000-8000-000000000000"
+                .parse()
+                .expect("an id");
+            daemon
+                .client
+                .pane_get()
+                .id(missing)
+                .send()
+                .await
+                .expect_err("no such pane");
+
+            let log = std::fs::read_to_string(daemon.state_dir().join("agentdeckd.log"))
+                .expect("the log exists");
+
+            assert!(log.contains("response_code=404"), "{log}");
+            assert!(!log.contains("response_code=200"), "{log}");
+        }
+
+        #[tokio::test]
+        async fn should_set_a_log_over_the_limit_aside_as_it_starts() {
+            let (_, dirs) = TestDaemon::start().await.terminate();
+            let state = dirs.path().join("state/agentdeck");
+            fill(&state.join("agentdeckd.log"));
+
+            let daemon = TestDaemon::start_in(dirs).await;
+
+            let aside = std::fs::metadata(state.join("agentdeckd.log.1")).expect("set aside");
+            assert!(aside.len() > agentdeck_core::log_file::MAX_BYTES);
+            let log = std::fs::read_to_string(daemon.state_dir().join("agentdeckd.log"))
+                .expect("the log exists");
+            assert!(log.len() < 10_000, "{} bytes", log.len());
+            assert!(log.contains("listening on 127.0.0.1"), "{log}");
+        }
+
+        #[tokio::test]
+        async fn should_leave_the_running_daemons_log_alone_when_it_gives_way() {
+            let daemon = TestDaemon::start().await;
+            fill(&daemon.state_dir().join("agentdeckd.log"));
+
+            let (status, _) = daemon.run_another();
+
+            assert!(!status.success());
+            assert!(!daemon.state_dir().join("agentdeckd.log.1").exists());
+        }
+
+        /// Grows the log past the limit.
+        fn fill(log: &std::path::Path) {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(log)
+                .and_then(|file| file.set_len(agentdeck_core::log_file::MAX_BYTES + 1))
+                .expect("growing the log");
+        }
+
+        #[tokio::test]
         async fn should_keep_data_across_a_restart() {
             let daemon = TestDaemon::start().await;
             let created = daemon

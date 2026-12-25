@@ -27,6 +27,8 @@ pub fn run() -> anyhow::Result<()> {
     let paths = Paths::from_env()?;
     logging::init(&paths)?;
     let instance = Instance::acquire(&paths)?;
+    // Only the daemon that serves: one that gives way must not touch the running one's log.
+    logging::cap(&paths);
     let runtime = tokio::runtime::Runtime::new().context("starting tokio")?;
     let served = runtime.block_on(serve(&paths, &instance));
     // Dropping the runtime would wait for the database actor, which outlives every live pane:
