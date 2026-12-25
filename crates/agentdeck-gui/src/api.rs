@@ -12,7 +12,7 @@ use agentdeck_client::types::{
 pub use agentdeck_client::workspaces::Change;
 use agentdeck_client::{ApiError, Client};
 use agentdeck_core::{
-    PaneId, PrRef, RepositoryId, RepositoryName, SplitDirection, TabId, WorkspaceId,
+    CLEAR_LINE, PaneId, PrRef, RepositoryId, RepositoryName, SplitDirection, TabId, WorkspaceId,
 };
 use gpui::{App, Task};
 
@@ -54,10 +54,11 @@ pub trait Api: Send + Sync {
     /// reads as exited, or the agent a shell pane hosts, leaving the shell running.
     fn stop_pane(&self, pane: PaneId, cx: &App) -> Task<anyhow::Result<()>>;
 
-    /// Types `text` into `pane` now and presses Enter, as a submitted message (spec §4
-    /// `POST /v1/panes/{id}/input` with `submit`). A refusal is an [`ApiError`], such as
-    /// `exited`.
-    fn submit_input(&self, pane: PaneId, text: String, cx: &App) -> Task<anyhow::Result<()>>;
+    /// Runs `command` in shell `pane`, at its prompt, now: types [`CLEAR_LINE`], so a line
+    /// the user half-typed doesn't run with it, then submits `command` (spec §4 `POST
+    /// /v1/panes/{id}/input`, then again with `submit`). A refusal is an [`ApiError`], such
+    /// as `exited`.
+    fn run_in_shell(&self, pane: PaneId, command: String, cx: &App) -> Task<anyhow::Result<()>>;
 
     /// Makes a workspace as `request` says; its id. A refusal is an [`ApiError`];
     /// `invalid_name` means the name is blank.
@@ -249,21 +250,26 @@ impl Api for Daemon {
         runtime::spawn(cx, async move { Ok(panes::stop(&client, pane).await?) })
     }
 
-    fn submit_input(&self, pane: PaneId, text: String, cx: &App) -> Task<anyhow::Result<()>> {
+    fn run_in_shell(&self, pane: PaneId, command: String, cx: &App) -> Task<anyhow::Result<()>> {
         let client = self.client.clone();
         runtime::spawn(cx, async move {
-            let input = PaneInput {
-                text,
-                when: InputWhen::Now,
-                submit: true,
-            };
-            client
-                .pane_input()
-                .id(pane)
-                .body(input)
-                .send()
-                .await
-                .map_err(ApiError::from)?;
+            // One after the other: the daemon types each input before it answers, so the line
+            // is empty before the command reaches it. Pasted, the keys would go in as text.
+            let inputs = [(CLEAR_LINE.to_owned(), false), (command, true)];
+            for (text, submit) in inputs {
+                let input = PaneInput {
+                    text,
+                    when: InputWhen::Now,
+                    submit,
+                };
+                client
+                    .pane_input()
+                    .id(pane)
+                    .body(input)
+                    .send()
+                    .await
+                    .map_err(ApiError::from)?;
+            }
             Ok(())
         })
     }
@@ -649,8 +655,8 @@ pub(crate) mod fake {
         pub stopped: Mutex<Vec<PaneId>>,
         /// Holds the next stop's answer until its sender sends or drops.
         held_stop: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
-        /// The messages submitted to panes: the pane and the text, in order.
-        pub inputs: Mutex<Vec<(PaneId, String)>>,
+        /// The commands run in shells: the pane and the command, in order.
+        pub commands: Mutex<Vec<(PaneId, String)>>,
         /// The workspaces archived, in order.
         pub archived: Mutex<Vec<WorkspaceId>>,
         /// The workspaces unarchived, in order.
@@ -1113,11 +1119,16 @@ pub(crate) mod fake {
             }
         }
 
-        fn submit_input(&self, pane: PaneId, text: String, _cx: &App) -> Task<anyhow::Result<()>> {
+        fn run_in_shell(
+            &self,
+            pane: PaneId,
+            command: String,
+            _cx: &App,
+        ) -> Task<anyhow::Result<()>> {
             if let Some(err) = self.failure() {
                 return Task::ready(Err(err));
             }
-            self.inputs.lock().unwrap().push((pane, text));
+            self.commands.lock().unwrap().push((pane, command));
             Task::ready(Ok(()))
         }
 

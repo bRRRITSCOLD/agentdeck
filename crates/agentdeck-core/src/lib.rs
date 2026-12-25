@@ -31,7 +31,7 @@ pub mod ws;
 pub use daemon::{API_VERSION, DaemonInfo};
 pub use id::{PaneId, TabId, WorkspaceId};
 pub use layout::{Layout, LayoutError, Ratio, SplitDirection};
-pub use pane::{Agent, PaneKind};
+pub use pane::{Agent, CLEAR_LINE, PaneKind};
 pub use pr::{
     ChecksState, NotAPr, PrRef, PrState, ReviewState, Yours, pr_details, prs_details, why_yours,
 };

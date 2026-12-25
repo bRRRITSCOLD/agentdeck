@@ -233,6 +233,72 @@ mod input {
     }
 }
 
+/// The GUI types Resume's command into a shell as [`CLEAR_LINE`], typed, then the command
+/// submitted (spec §11), so a line the user half-typed at the prompt doesn't run with it
+/// (#434). Each shell here runs without its rc files, in its default (emacs) keymap.
+mod clear_line {
+    use agentdeck_core::CLEAR_LINE;
+
+    use super::*;
+
+    /// Left arrow, as a terminal sends it.
+    const LEFT: &str = "\x1b[D";
+
+    /// Types `garbage` at `shell`'s prompt with the cursor left inside it, then submits a
+    /// command the GUI's way; waits for the command's own output. Left in the line, the
+    /// garbage would turn the command into one that prints something else or nothing.
+    async fn clears_a_half_typed_line(argv: &[&str]) {
+        let daemon = TestDaemon::start().await;
+        let place = Place::new(&daemon).await;
+        let mut keymap_free = vec!["env", "-u", "EDITOR", "-u", "VISUAL"];
+        keymap_free.extend_from_slice(argv);
+        let pane = place.spawn(&daemon.client, &keymap_free).await;
+        // `printf` in place of `echo`, so the typed line never holds what it prints; fish has
+        // no `$((…))`.
+        run(&daemon.client, pane.id, "printf 'ready-%s\\n' 2").await;
+        printed(&daemon.client, pane.id, "ready-2").await;
+        input(&daemon.client, pane.id, "garbage", false).await;
+        input(&daemon.client, pane.id, &LEFT.repeat(3), false).await;
+
+        input(&daemon.client, pane.id, CLEAR_LINE, false).await;
+        input(
+            &daemon.client,
+            pane.id,
+            "printf 'cleared-%s-done\\n' 42",
+            true,
+        )
+        .await;
+
+        // Ctrl-U alone keeps `age`, after the cursor: `cleared-42age-done`.
+        printed(&daemon.client, pane.id, "cleared-42-done").await;
+    }
+
+    #[tokio::test]
+    async fn should_clear_a_half_typed_line_in_bash() {
+        clears_a_half_typed_line(&["bash", "--norc", "--noprofile"]).await;
+    }
+
+    #[tokio::test]
+    async fn should_clear_a_half_typed_line_in_zsh() {
+        clears_a_half_typed_line(&["zsh", "-f"]).await;
+    }
+
+    /// fish, which CI installs (`script/install-linux-deps.sh`); a machine without it skips
+    /// this test, saying so, outside CI.
+    #[tokio::test]
+    async fn should_clear_a_half_typed_line_in_fish() {
+        let installed = std::process::Command::new("fish")
+            .arg("--version")
+            .output()
+            .is_ok();
+        if !installed && std::env::var_os("CI").is_none() {
+            eprintln!("skipped: fish isn't installed");
+            return;
+        }
+        clears_a_half_typed_line(&["fish", "--no-config"]).await;
+    }
+}
+
 mod last_hosted {
     use super::*;
 
