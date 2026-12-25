@@ -87,7 +87,8 @@ pub struct SidebarView {
     error: Option<SharedString>,
     /// The user's pick; `None` until they make one.
     picked: Option<Selection>,
-    /// Whether the Archived group is unfolded; it shows anyway while it holds the selection.
+    /// Whether the Archived group is unfolded. A click on its header always toggles it, even
+    /// while it holds the selection; selecting an archived workspace from elsewhere opens it.
     archived_open: bool,
     /// Whether the list still has to scroll the picked workspace's row into view.
     reveal: bool,
@@ -153,13 +154,15 @@ impl SidebarView {
         })
     }
 
-    /// Whether the Archived group shows its rows: unfolded, or holding the selection.
-    fn archived_shown(&self) -> bool {
-        let selected_archived = match self.selection() {
-            Selection::Workspace(id) => self.overview.workspace(id).is_some_and(|w| w.archived),
-            Selection::PullRequests | Selection::Settings => false,
+    /// Opens the Archived group while the picked workspace still has to be scrolled to and is
+    /// archived, as after it was selected from elsewhere or archived: the group opens onto it.
+    fn open_archived_onto_picked(&mut self) {
+        let Some(Selection::Workspace(picked)) = self.picked else {
+            return;
         };
-        self.archived_open || selected_archived
+        if self.reveal && self.overview.workspace(picked).is_some_and(|w| w.archived) {
+            self.archived_open = true;
+        }
     }
 
     /// Reads the daemon's data again.
@@ -196,7 +199,7 @@ impl SidebarView {
             return Some(ix);
         }
         let archived = self.overview.archived.iter().position(|w| w.id == picked)?;
-        self.archived_shown().then_some(rows.len() + 1 + archived)
+        self.archived_open.then_some(rows.len() + 1 + archived)
     }
 
     /// Scrolls the picked workspace's row into view, unless it is wholly in view already: a
@@ -429,7 +432,7 @@ impl SidebarView {
         let rows = self.overview.workspaces.len();
         let archived = match self.overview.archived.len() {
             0 => 0,
-            n if self.archived_shown() => 1 + n,
+            n if self.archived_open => 1 + n,
             _ => 1,
         };
         Items {
@@ -450,7 +453,7 @@ impl SidebarView {
                 "archived",
                 "Archived",
                 self.overview.archived.len(),
-                !self.archived_shown(),
+                !self.archived_open,
                 table::SelectCell::Off,
                 cx.listener(|this, _, _, cx| {
                     this.archived_open = !this.archived_open;
@@ -524,6 +527,7 @@ impl Render for SidebarView {
             self.overview.pull_requests,
             cx,
         );
+        self.open_archived_onto_picked();
         let items = self.items();
         let no_workspaces = items.count == 0;
         let relisted = items != self.listed;
@@ -1385,17 +1389,49 @@ mod tests {
         }
 
         #[gpui::test]
-        fn should_stay_open_while_the_selected_workspace_is_archived(cx: &mut TestAppContext) {
+        fn should_open_when_an_archived_workspace_is_selected_from_elsewhere(
+            cx: &mut TestAppContext,
+        ) {
             let mut open = open(with_archived(), cx);
+
             open.sidebar.update(open.cx, |sidebar, cx| {
                 sidebar.select(Selection::Workspace(id(4)), cx);
             });
             open.settle();
 
             assert!(open.shows("row older"));
+        }
+
+        #[gpui::test]
+        fn should_fold_away_the_selection_on_a_click(cx: &mut TestAppContext) {
+            let mut open = open(with_archived(), cx);
+            open.sidebar.update(open.cx, |sidebar, cx| {
+                sidebar.select(Selection::Workspace(id(4)), cx);
+            });
+            open.settle();
+
             open.click("group archived");
-            assert!(open.shows("row older"), "it can't fold away the selection");
+
+            assert!(!open.shows("row older"), "the click didn't fold it");
             assert_eq!(open.selection(), Selection::Workspace(id(4)));
+        }
+
+        #[gpui::test]
+        fn should_open_again_when_another_archived_workspace_is_selected(cx: &mut TestAppContext) {
+            let mut open = open(with_archived(), cx);
+            open.sidebar.update(open.cx, |sidebar, cx| {
+                sidebar.select(Selection::Workspace(id(4)), cx);
+            });
+            open.settle();
+            open.click("group archived");
+
+            open.sidebar.update(open.cx, |sidebar, cx| {
+                sidebar.select(Selection::Workspace(id(3)), cx);
+            });
+            open.settle();
+
+            assert!(open.shows("row old"));
+            assert_eq!(open.selection(), Selection::Workspace(id(3)));
         }
     }
 
