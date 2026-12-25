@@ -588,6 +588,47 @@ mod post_v1_panes_id_input {
     }
 
     #[tokio::test]
+    async fn should_hold_idle_input_while_the_pane_is_blocked_202() {
+        // Shell panes titled `blocked` are blocked, and `idle` idle: typing into a blocked
+        // agent could pick one of its dialog's options.
+        let dirs = tempfile::tempdir().expect("a temp dir");
+        let rules = dirs.path().join("config/agentdeck/rules");
+        std::fs::create_dir_all(&rules).expect("creating the rules dir");
+        std::fs::write(
+            rules.join("shell.toml"),
+            "agent = \"shell\"\n\n[[rule]]\nstate = \"blocked\"\ntitle_regex = '^blocked$'\n\n\
+             [[rule]]\nstate = \"idle\"\ntitle_regex = '^idle$'\n\n[settle]\nmin_ms = 100\n",
+        )
+        .expect("writing shell.toml");
+        let daemon = TestDaemon::start_in(dirs).await;
+        let place = Place::new(&daemon).await;
+        let pane = place.spawn(&daemon.client, &["sh"]).await;
+        input(
+            &daemon,
+            pane.id,
+            "printf '\\033]0;blocked\\007'\r",
+            InputWhen::Now,
+        )
+        .await;
+        in_state(&daemon.client, pane.id, AgentState::Blocked).await;
+
+        let queued = input(&daemon, pane.id, "echo held-$((6*7))\r", InputWhen::Idle).await;
+
+        assert!(queued, "idle input went into a blocked pane");
+        input(&daemon, pane.id, "echo now-$((1+1))\r", InputWhen::Now).await;
+        let before = printed(&daemon.client, pane.id, "now-2").await;
+        assert!(!before.contains("held-"), "{before}");
+        input(
+            &daemon,
+            pane.id,
+            "printf '\\033]0;idle\\007'\r",
+            InputWhen::Now,
+        )
+        .await;
+        printed(&daemon.client, pane.id, "held-42").await;
+    }
+
+    #[tokio::test]
     async fn should_type_idle_input_at_once_into_an_idle_pane_202() {
         let daemon = daemon_with_shell_rules().await;
         let place = Place::new(&daemon).await;

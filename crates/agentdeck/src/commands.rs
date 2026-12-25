@@ -273,7 +273,7 @@ async fn agent(client: &Client, command: AgentCommand) -> anyhow::Result<Output>
                 .await
                 .map_err(ApiError::from)?;
             let human = if accepted.queued {
-                format!("queued until {pane} is idle\n")
+                format!("queued until {pane} is idle or done\n")
             } else {
                 format!("sent to {pane}\n")
             };

@@ -125,13 +125,13 @@ pub enum AgentCommand {
         /// The pane: its id or a short id.
         pane: String,
     },
-    /// Type a message into a pane and press Enter, once the pane is idle.
+    /// Type a message into a pane and press Enter, once the pane is idle or done.
     Send {
         /// The pane: its id or a short id.
         pane: String,
         /// The message.
         text: String,
-        /// Type it at once instead of waiting for the pane to be idle.
+        /// Type it at once instead of waiting for the pane to be idle or done.
         #[arg(long)]
         now: bool,
     },
