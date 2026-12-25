@@ -48,7 +48,8 @@ printf '\033[?2004h\033]0;\342\234\263 Claude Code\007> '
 /// Records its folder and argv; unless resuming (a `resume` argument), writes a
 /// session file as Codex does, under `$CODEX_HOME/sessions` (default `$HOME/.codex/sessions`),
 /// its first line the `session_meta` recording its folder, and records the id in `session`;
-/// then reads what is typed as [`READ_LIKE_A_TUI`] does.
+/// then reads what is typed as [`READ_LIKE_A_TUI`] does. A resume first redraws the session's
+/// history for a second, then sends OSC 7501 `idle` at its prompt, as codex-cli 0.177.4 does.
 ///
 /// When its folder holds a file named `lost-session`, a resume (`resume <id>`) does what
 /// codex-cli 0.169.0 does for a session it can't find (#262): prints its error, after its
@@ -77,8 +78,12 @@ if [ -z "$resuming" ]; then
     > "$dir/rollout-2026-11-11T09-00-00-$id.jsonl"
   printf '%s' "$id" > "$log/session"
 fi
+if [ -n "$resuming" ]; then
+  for line in 1 2 3 4 5; do printf 'history %s\r\n' "$line"; sleep 0.2; done
+fi
 stty raw -echo
 printf '\033[?2004h\033]0;codex\007'
+[ -n "$resuming" ] && printf '\033]7501;state=idle:app=codex\007'
 "#;
 
 /// The end of both stubs: reads what is typed as Claude Code's and Codex's TUIs do. Each stub

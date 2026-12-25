@@ -342,6 +342,9 @@ mod tests {
         /// - `permission-idle` → `permission-prompt` → `permission-declined` → `exit`: a
         ///   second session that asks to run a command outside the sandbox, has it declined
         ///   with Esc, then quits with `/exit`.
+        /// - `resumed` → `resumed-thinking` → `resumed-replied` (codex-cli 0.177.4): `codex
+        ///   resume` on a session with one turn, redrawing its history until it settles at its
+        ///   prompt, then a new turn in it.
         mod codex {
             use super::*;
 
@@ -364,6 +367,11 @@ mod tests {
             const PERMISSION_DECLINED: &[u8] =
                 include_bytes!("../../tests/fixtures/codex/permission-declined.bytes");
             const EXIT: &[u8] = include_bytes!("../../tests/fixtures/codex/exit.bytes");
+            const RESUMED: &[u8] = include_bytes!("../../tests/fixtures/codex/resumed.bytes");
+            const RESUMED_THINKING: &[u8] =
+                include_bytes!("../../tests/fixtures/codex/resumed-thinking.bytes");
+            const RESUMED_REPLIED: &[u8] =
+                include_bytes!("../../tests/fixtures/codex/resumed-replied.bytes");
 
             /// The permission session up to its prompt.
             const PERMISSION: &[&[u8]] = &[PERMISSION_IDLE, PERMISSION_PROMPT];
@@ -484,6 +492,77 @@ mod tests {
             #[test]
             fn should_be_unknown_on_an_empty_screen() {
                 assert_eq!(state_after(&[]), AgentState::Unknown);
+            }
+
+            mod resume {
+                use super::*;
+
+                /// `codex resume` up to the OSC 7501 that ends its redraw, and the rest.
+                fn redraw_and_prompt() -> (&'static [u8], &'static [u8]) {
+                    let idle = b"\x1b]7501;state=idle";
+                    let at = (RESUMED.windows(idle.len()))
+                        .position(|window| window == idle)
+                        .expect("the resume reaches its prompt");
+                    RESUMED.split_at(at)
+                }
+
+                /// A resumed pane's tracker that has published the redraw as working: the
+                /// redraw prints, and no rule matches it.
+                fn redrawn() -> (Replay, StateTracker) {
+                    let (redraw, _) = redraw_and_prompt();
+                    let replay = Replay::of(&CODEX, &[redraw]);
+                    let mut tracker = StateTracker::new(rules()).resumed();
+                    let printing = Observation {
+                        since_output: Some(Duration::ZERO),
+                        ..replay.observation()
+                    };
+                    tracker.observe(&printing, Duration::from_millis(0));
+                    assert_eq!(
+                        tracker.observe(&printing, Duration::from_millis(400)),
+                        Some(AgentState::Working)
+                    );
+                    (replay, tracker)
+                }
+
+                #[test]
+                fn should_be_idle_once_it_settles() {
+                    assert_eq!(state_after(&[RESUMED]), AgentState::Idle);
+                }
+
+                #[test]
+                fn should_publish_idle_not_done_once_its_redraw_settles() {
+                    let (mut replay, mut tracker) = redrawn();
+                    let ms = Duration::from_millis;
+
+                    replay.feed(redraw_and_prompt().1);
+                    tracker.observe(&replay.observation(), ms(1_000));
+                    assert_eq!(
+                        tracker.observe(&replay.observation(), ms(1_400)),
+                        Some(AgentState::Idle)
+                    );
+                }
+
+                #[test]
+                fn should_publish_done_when_a_turn_after_it_finishes() {
+                    let (mut replay, mut tracker) = redrawn();
+                    let ms = Duration::from_millis;
+                    replay.feed(redraw_and_prompt().1);
+                    tracker.observe(&replay.observation(), ms(1_000));
+                    tracker.observe(&replay.observation(), ms(1_400));
+
+                    replay.feed(RESUMED_THINKING);
+                    tracker.observe(&replay.observation(), ms(2_000));
+                    assert_eq!(
+                        tracker.observe(&replay.observation(), ms(2_400)),
+                        Some(AgentState::Working)
+                    );
+                    replay.feed(RESUMED_REPLIED);
+                    tracker.observe(&replay.observation(), ms(3_000));
+                    assert_eq!(
+                        tracker.observe(&replay.observation(), ms(3_400)),
+                        Some(AgentState::Done)
+                    );
+                }
             }
 
             #[test]
