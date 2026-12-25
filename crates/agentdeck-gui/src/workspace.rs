@@ -416,7 +416,7 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let typing = self.api.submit_input(pane, command, cx);
+        let typing = self.api.run_in_shell(pane, command, cx);
         let shown = view.downgrade();
         cx.spawn_in(window, async move |this, cx| {
             let Err(err) = typing.await else {
@@ -2481,8 +2481,8 @@ mod tests {
             cx.run_until_parked();
         }
 
-        fn inputs(harness: &Harness) -> Vec<(PaneId, String)> {
-            harness.api.inputs.lock().unwrap().clone()
+        fn commands(harness: &Harness) -> Vec<(PaneId, String)> {
+            harness.api.commands.lock().unwrap().clone()
         }
 
         #[gpui::test]
@@ -2534,7 +2534,7 @@ mod tests {
             click(&harness, "resume hosted", cx);
 
             assert_eq!(
-                inputs(&harness),
+                commands(&harness),
                 [(id(7), format!("claude --resume {SESSION}"))]
             );
             assert!(!shows_strip(&harness, cx), "the strip goes");
@@ -2561,7 +2561,7 @@ mod tests {
             click(&harness, "resume hosted", cx);
 
             assert_eq!(
-                inputs(&harness),
+                commands(&harness),
                 [(id(7), format!("cd {folder} && claude --resume {SESSION}"))]
             );
         }
@@ -2575,7 +2575,7 @@ mod tests {
 
             click(&harness, "start fresh hosted", cx);
 
-            assert_eq!(inputs(&harness), [(id(7), "claude".to_owned())]);
+            assert_eq!(commands(&harness), [(id(7), "claude".to_owned())]);
             assert!(!shows_strip(&harness, cx), "the strip goes");
             assert_eq!(harness.focused(cx), Some(id(7)));
         }
@@ -2603,7 +2603,7 @@ mod tests {
             click(&harness, "resume hosted", cx);
 
             assert_eq!(
-                inputs(&harness),
+                commands(&harness),
                 [(id(7), "codex resume --last".to_owned())]
             );
         }
@@ -2627,7 +2627,7 @@ mod tests {
 
             click(&harness, "dismiss hosted", cx);
             assert!(!shows_strip(&harness, cx));
-            assert!(inputs(&harness).is_empty(), "nothing typed");
+            assert!(commands(&harness).is_empty(), "nothing typed");
             becomes(&harness, claude_left(), cx);
             assert!(!shows_strip(&harness, cx), "the same exit read again");
 

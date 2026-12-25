@@ -26,6 +26,9 @@ packages=(
   # Not GPUI's: agentdeck-notify's notification contract test starts a private session bus,
   # and agentdeckd's keyring contract test runs gnome-keyring-daemon on one.
   dbus-daemon gnome-keyring
+  # Not GPUI's: agentdeckd's integration tests clear a half-typed line in each shell the GUI
+  # types Resume into (bash ships with the runner).
+  zsh fish
 )
 
 archives=/var/cache/apt/archives

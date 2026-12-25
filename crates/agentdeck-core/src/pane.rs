@@ -24,6 +24,12 @@ text_enum! {
     }
 }
 
+/// The keys that empty a shell's command line wherever its cursor is, typed as they are (not
+/// pasted) ahead of a command the GUI types for the user (spec §11, Resume): Ctrl-E moves to
+/// the line's end, then Ctrl-U deletes back to its start. zsh, bash and fish all bind them so
+/// in their default (emacs) keymaps; bash's Ctrl-U alone would keep what is after the cursor.
+pub const CLEAR_LINE: &str = "\x05\x15";
+
 #[cfg(test)]
 mod tests {
     use super::*;
