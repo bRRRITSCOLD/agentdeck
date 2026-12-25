@@ -1130,7 +1130,6 @@ impl Render for Shell {
                 shell.children(frame::resize_edges(tiling))
             })
             .child(self.quit_confirmation(cx))
-            .children(crate::focus::mouse_probe(cx))
     }
 }
 
