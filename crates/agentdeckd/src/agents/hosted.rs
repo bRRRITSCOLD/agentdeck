@@ -111,6 +111,21 @@ pub fn cmdline_session(agent: Agent, args: &[String]) -> Option<String> {
     uuid(&id)
 }
 
+/// Whether `agent`'s command line `args` resumes a session, whose redraw before its first
+/// prompt is no turn (spec §7, done vs idle): `--resume` (`-r`, `--resume=<id>`, with or
+/// without an id) or `--continue` (`-c`) for Claude Code; `resume` for Codex. A `--session-id`
+/// starts a new session, so it doesn't count.
+pub fn cmdline_resumes(agent: Agent, args: &[String]) -> bool {
+    let flags: &[&str] = match agent {
+        Agent::Claude => &["--resume", "-r", "--continue", "-c"],
+        Agent::Codex => &["resume"],
+        Agent::Other => return false,
+    };
+    (args.iter().skip(1)).any(|arg| {
+        flags.contains(&arg.as_str()) || (agent == Agent::Claude && arg.starts_with("--resume="))
+    })
+}
+
 /// `text` as a hyphenated UUID, when it is one.
 fn uuid(text: &str) -> Option<String> {
     Uuid::parse_str(text)
@@ -272,6 +287,47 @@ mod tests {
             let simple = ID.replace('-', "");
             let args = args(&["claude", "--resume", &simple]);
             assert_eq!(cmdline_session(Agent::Claude, &args).as_deref(), Some(ID));
+        }
+    }
+
+    mod cmdline_resumes {
+        use super::*;
+
+        #[test]
+        fn should_count_claudes_resume_and_continue_flags() {
+            for line in [
+                args(&["claude", "--resume", ID]),
+                args(&["claude", "-r", ID]),
+                args(&["claude", &format!("--resume={ID}")]),
+                args(&["claude", "--resume"]),
+                args(&["claude", "--continue"]),
+                args(&["node", "/usr/lib/claude/cli.js", "-c"]),
+                args(&["claude", "--resume", ID, "--fork-session"]),
+            ] {
+                assert!(cmdline_resumes(Agent::Claude, &line), "{line:?}");
+            }
+        }
+
+        #[test]
+        fn should_count_codexs_resume_subcommand() {
+            assert!(cmdline_resumes(
+                Agent::Codex,
+                &args(&["codex", "resume", OTHER])
+            ));
+            assert!(cmdline_resumes(
+                Agent::Codex,
+                &args(&["codex", "resume", "--last"])
+            ));
+        }
+
+        #[test]
+        fn should_not_count_a_fresh_start_or_a_new_session_id() {
+            assert!(!cmdline_resumes(Agent::Claude, &args(&["claude"])));
+            let new = args(&["claude", "--session-id", ID]);
+            assert!(!cmdline_resumes(Agent::Claude, &new));
+            assert!(!cmdline_resumes(Agent::Codex, &args(&["codex"])));
+            let prompt = args(&["codex", "resume the refactor"]);
+            assert!(!cmdline_resumes(Agent::Codex, &prompt));
         }
     }
 

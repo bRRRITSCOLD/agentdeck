@@ -58,7 +58,7 @@ use super::env::{daemon_dir, pane_env};
 use super::fanout::{Fanout, Outbox, Outgoing, ResizeDecision, Size, SubscriberId};
 use super::tail::{TAIL_CAPACITY, Tail};
 use super::{palette, snapshot};
-use crate::agents::hosted::{HostedRun, SessionHomes};
+use crate::agents::hosted::{HostedRun, SessionHomes, cmdline_resumes};
 use crate::events::Events;
 use crate::model::LastHosted;
 
@@ -774,7 +774,9 @@ impl Pane {
             reset_modes(live);
         }
         live.queued.clear();
-        if let Some(state) = live.tracker.switch_rules(rules) {
+        // A typed resume redraws its session before its first prompt, as a launched one does.
+        let resumes = hosted.is_some_and(|agent| cmdline_resumes(agent, &foreground.args));
+        if let Some(state) = live.tracker.switch_rules(rules, resumes) {
             self.events.publish(ServerMessage::State {
                 pane: self.id,
                 state,
