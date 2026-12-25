@@ -132,6 +132,35 @@ mod starting_the_daemon {
     }
 
     #[test]
+    fn should_fail_without_starting_another_when_it_cant_see_the_daemon_holding_the_lock() {
+        let env = TestEnv::new();
+        // Inside a sandbox with its own pid namespace the daemon's pid isn't there, though
+        // it runs and holds the lock: a reaped child's pid stands in for it.
+        let _lock = env.hold_lock();
+        let mut exited = Command::new("true").spawn().expect("running true");
+        exited.wait().unwrap();
+        let hidden = stale_info(exited.id());
+        env.write_daemon_info(&hidden);
+
+        let run = env.run(&["ws", "ls"]);
+        let info = env.daemon_info();
+        // TestEnv signals the pid daemon.json names, which may have been reused by now.
+        std::fs::remove_file(env.daemon_json()).expect("removing daemon.json");
+
+        assert!(!run.success, "agentdeck succeeded without a daemon");
+        assert!(
+            run.stderr.contains(&format!(
+                "agentdeckd is running (pid {}) but this process can't connect to 127.0.0.1:{}",
+                hidden.pid, hidden.port
+            )),
+            "{}",
+            run.stderr
+        );
+        assert_eq!(info, Some(hidden), "daemon.json was rewritten");
+        assert_eq!(env.daemon_log(), "", "another agentdeckd was started");
+    }
+
+    #[test]
     fn should_fail_when_the_daemon_exits_before_serving() {
         let env = TestEnv::new();
         let false_bin = OsString::from("/bin/false");
