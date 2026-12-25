@@ -4,8 +4,8 @@
 //! The command line it was started with names the session when it was `claude --resume
 //! <id>`, `claude --session-id <id>` or `codex resume <id>`. Otherwise it is the newest session
 //! file written while it was hosted for the folder it ran in: Claude Code's
-//! `<config dir>/projects/<folder with every character but A–Z, a–z and 0–9 as ->/<id>.jsonl`,
-//! or a Codex `rollout-*.jsonl` (found as [`codex`] finds a new pane's) whose `session_meta`
+//! `<config dir>/projects/<folder with every character but A–Z, a–z and 0–9 as ->/<id>.jsonl`
+//! (shortened past 200 characters, as [`claude_project`] says), or a Codex `rollout-*.jsonl` (found as [`codex`] finds a new pane's) whose `session_meta`
 //! records that folder as its `cwd`. Sessions another pane owns are never taken. Only a UUID
 //! is ever returned, since the GUI types it into a shell.
 
@@ -133,13 +133,49 @@ fn uuid(text: &str) -> Option<String> {
         .map(|id| id.hyphenated().to_string())
 }
 
+/// The longest project dir name Claude Code keeps whole, in UTF-16 code units, as
+/// JavaScript counts a string's length.
+const CLAUDE_PROJECT_MAX: usize = 200;
+
 /// The dir Claude Code keeps `cwd`'s sessions in under `projects`: the folder with every
-/// character but ASCII letters and digits turned into `-`.
+/// UTF-16 code unit but ASCII letters and digits turned into `-` (so a character outside the
+/// BMP, such as an emoji, becomes `--`). A name longer than [`CLAUDE_PROJECT_MAX`] keeps only
+/// its first 200, then `-` and [`claude_path_hash`] of the folder (Claude Code 2.1.358, checked
+/// on 2026-12-25, #436).
 pub fn claude_project(projects: &Path, cwd: &Path) -> PathBuf {
-    let name: String = (cwd.to_string_lossy().chars())
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+    let units: Vec<u16> = cwd.to_string_lossy().encode_utf16().collect();
+    let mut name: String = (units.iter())
+        .map(|&unit| match u8::try_from(unit) {
+            Ok(byte) if byte.is_ascii_alphanumeric() => char::from(byte),
+            _ => '-',
+        })
         .collect();
+    if units.len() > CLAUDE_PROJECT_MAX {
+        // All ASCII, so one byte per unit.
+        name.truncate(CLAUDE_PROJECT_MAX);
+        name.push('-');
+        name.push_str(&claude_path_hash(&units));
+    }
     projects.join(name)
+}
+
+/// The hash Claude Code tells a shortened project dir apart by: Java's `String.hashCode` over
+/// the folder's UTF-16 code units (`h = 31 * h + unit`, wrapping at 32 bits, signed), its
+/// absolute value in base 36.
+fn claude_path_hash(units: &[u16]) -> String {
+    let hash = (units.iter()).fold(0i32, |hash, &unit| {
+        hash.wrapping_mul(31).wrapping_add(i32::from(unit))
+    });
+    let mut left = hash.unsigned_abs();
+    let mut digits = Vec::new();
+    loop {
+        digits.push(char::from_digit(left % 36, 36).expect("a base-36 digit"));
+        left /= 36;
+        if left == 0 {
+            break;
+        }
+    }
+    digits.iter().rev().collect()
 }
 
 /// The newest Claude Code session for `cwd` under `projects` written since `since` and not
@@ -376,6 +412,73 @@ mod tests {
                 Path::new("/home/me/.local/share/my_app v2"),
             );
             assert_eq!(dir, Path::new("/p/-home-me--local-share-my-app-v2"));
+        }
+
+        #[test]
+        fn should_turn_a_character_outside_the_bmp_into_two_dashes() {
+            let dir = claude_project(Path::new("/p"), Path::new("/home/me/emoji-😀-dir"));
+            assert_eq!(dir, Path::new("/p/-home-me-emoji----dir"));
+        }
+
+        #[test]
+        fn should_keep_a_name_of_200_characters_whole() {
+            let cwd = format!("/{}", "c".repeat(199));
+
+            let dir = claude_project(Path::new("/p"), Path::new(&cwd));
+
+            assert_eq!(dir, Path::new("/p").join(format!("-{}", "c".repeat(199))));
+        }
+
+        /// The folders and the dirs Claude Code 2.1.358 made for them.
+        const SHORTENED: &str = "/tmp/claude-1000/s/271106713403/scratchpad/cc";
+
+        #[test]
+        fn should_shorten_a_longer_name_to_200_then_claude_codes_hash() {
+            let cwd = format!("{SHORTENED}/x/{}201", "c".repeat(150));
+            assert_eq!(cwd.len(), 201);
+
+            let dir = claude_project(Path::new("/p"), Path::new(&cwd));
+
+            let kept = format!(
+                "-tmp-claude-1000-s-271106713403-scratchpad-cc-x-{}20",
+                "c".repeat(150)
+            );
+            assert_eq!(dir, Path::new("/p").join(format!("{kept}-ew189t")));
+        }
+
+        #[test]
+        fn should_hash_the_whole_folder_not_the_part_kept() {
+            let cwd = format!("{SHORTENED}/{}/{}", "a".repeat(120), "b".repeat(120));
+
+            let dir = claude_project(Path::new("/p"), Path::new(&cwd));
+
+            let kept = format!(
+                "-tmp-claude-1000-s-271106713403-scratchpad-cc-{}-{}",
+                "a".repeat(120),
+                "b".repeat(33)
+            );
+            assert_eq!(dir, Path::new("/p").join(format!("{kept}-w1rxyk")));
+        }
+    }
+
+    mod claude_path_hash {
+        use super::*;
+
+        fn units(text: &str) -> Vec<u16> {
+            text.encode_utf16().collect()
+        }
+
+        #[test]
+        fn should_be_javas_string_hash_code_in_base_36() {
+            // "hello".hashCode() is 99162322.
+            assert_eq!(claude_path_hash(&units("hello")), "1n1e4y");
+            assert_eq!(claude_path_hash(&[]), "0");
+        }
+
+        #[test]
+        fn should_take_the_absolute_value_of_a_negative_hash() {
+            // "polygenelubricants".hashCode() is i32::MIN, whose absolute value JavaScript keeps.
+            assert_eq!(claude_path_hash(&units("polygenelubricants")), "zik0zk");
         }
     }
 
