@@ -491,8 +491,10 @@ mod agent_send_to_an_agent {
 
         env.ok(&["agent", "send", id, "hello agent"]);
 
+        // A submit is two writes 200 ms apart (the text, then Enter): wait for the Enter, or a
+        // read between them sees the text alone.
         let submitted = eventually("the agent to submit the message", || {
-            Some(agent_typed(&env, id)).filter(|typed| !typed.is_empty())
+            Some(agent_typed(&env, id)).filter(|typed| typed.ends_with('\n'))
         });
         assert_eq!(submitted, "hello agent\n");
     }
