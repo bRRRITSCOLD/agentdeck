@@ -167,6 +167,23 @@ mod state_rules {
     }
 
     #[tokio::test]
+    async fn should_read_a_typed_codex_resume_idle_not_done_once_its_redraw_settles() {
+        let daemon = TestDaemon::start().await;
+        let place = Place::new(&daemon).await;
+        let pane = shell(&daemon, &place).await;
+
+        run(
+            &daemon.client,
+            pane.id,
+            "codex resume 5973b6c0-94b8-487b-a530-2aeb6098ae0e",
+        )
+        .await;
+
+        // Its redraw reads working; `done` would hold, so idle is never reached.
+        in_state(&daemon.client, pane.id, AgentState::Idle).await;
+    }
+
+    #[tokio::test]
     async fn should_not_read_the_shell_as_working_once_its_agent_exits() {
         let daemon = TestDaemon::start().await;
         let place = Place::new(&daemon).await;
