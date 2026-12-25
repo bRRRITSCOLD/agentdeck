@@ -150,6 +150,11 @@ pub trait Api: Send + Sync {
     /// Where the GitHub token comes from, and whose it is (spec §8).
     fn github_auth(&self, cx: &App) -> Task<anyhow::Result<GithubAuthInfo>>;
 
+    /// Asks the daemon to check the GitHub sign-in again, a token check rather than a PR
+    /// sync, and answers with it as [`Api::github_auth`] does. `None` from a daemon older than
+    /// the check, which reads it as before.
+    fn recheck_github_auth(&self, cx: &App) -> Task<anyhow::Result<Option<GithubAuthInfo>>>;
+
     /// Checks a pasted token with GitHub and saves it in the keyring. A refusal is an
     /// [`ApiError`]: `invalid_token`, `no_keyring` or `github_error`.
     fn save_token(&self, token: String, cx: &App) -> Task<anyhow::Result<GithubAuthInfo>>;
@@ -431,6 +436,13 @@ impl Api for Daemon {
         })
     }
 
+    fn recheck_github_auth(&self, cx: &App) -> Task<anyhow::Result<Option<GithubAuthInfo>>> {
+        let client = self.client.clone();
+        runtime::spawn(cx, async move {
+            Ok(agentdeck_client::github::recheck(&client).await?)
+        })
+    }
+
     fn save_token(&self, token: String, cx: &App) -> Task<anyhow::Result<GithubAuthInfo>> {
         let client = self.client.clone();
         runtime::spawn(cx, async move {
@@ -681,6 +693,10 @@ pub(crate) mod fake {
         held_close: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
         /// Where the GitHub token comes from; none and no client ID when unset.
         github: Mutex<Option<GithubAuthInfo>>,
+        /// How many times the GitHub sign-in was asked to be checked again.
+        github_rechecks: Mutex<usize>,
+        /// Whether it is a daemon older than the GitHub sign-in check, which has none.
+        predates_github_recheck: Mutex<bool>,
         /// The login a pasted token belongs to, and its scopes.
         pub token_login: Mutex<(String, Option<Vec<String>>)>,
         /// The tokens pasted, in order.
@@ -816,6 +832,16 @@ pub(crate) mod fake {
         /// Answers later reads of the GitHub auth with `auth`.
         pub fn set_github(&self, auth: GithubAuthInfo) {
             *self.github.lock().unwrap() = Some(auth);
+        }
+
+        /// How many times the GitHub sign-in was asked to be checked again.
+        pub fn github_rechecks(&self) -> usize {
+            *self.github_rechecks.lock().unwrap()
+        }
+
+        /// Answers as a daemon older than the GitHub sign-in check does from now on.
+        pub fn predate_github_recheck(&self) {
+            *self.predates_github_recheck.lock().unwrap() = true;
         }
 
         /// Answers later reads of the GitHub repository list with `list`.
@@ -1399,6 +1425,15 @@ pub(crate) mod fake {
 
         fn github_auth(&self, _cx: &App) -> Task<anyhow::Result<GithubAuthInfo>> {
             Task::ready(Ok(self.github_now()))
+        }
+
+        fn recheck_github_auth(&self, _cx: &App) -> Task<anyhow::Result<Option<GithubAuthInfo>>> {
+            *self.github_rechecks.lock().unwrap() += 1;
+            if let Some(err) = self.failure() {
+                return Task::ready(Err(err));
+            }
+            let older = *self.predates_github_recheck.lock().unwrap();
+            Task::ready(Ok((!older).then(|| self.github_now())))
         }
 
         fn save_token(&self, token: String, _cx: &App) -> Task<anyhow::Result<GithubAuthInfo>> {

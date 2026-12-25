@@ -177,6 +177,13 @@ impl SettingsView {
         view
     }
 
+    /// Settings was opened: checks the GitHub sign-in again, so a change made outside
+    /// agentdeck (`gh auth logout`) shows without waiting for a PR sync.
+    pub fn opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.github
+            .update(cx, |github, cx| github.recheck(window, cx));
+    }
+
     /// Scrolls back to the top, where the GitHub section is.
     pub fn scroll_to_github(&mut self, cx: &mut Context<Self>) {
         self.scroll.set_offset(point(px(0.), px(0.)));

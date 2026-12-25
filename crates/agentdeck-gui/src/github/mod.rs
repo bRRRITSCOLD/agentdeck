@@ -259,6 +259,24 @@ impl GithubSection {
         .detach();
     }
 
+    /// Asks the daemon to check the sign-in again, and shows it: what opening Settings and
+    /// Check again do. A daemon older than the check is read as before.
+    pub fn recheck(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let checking = self.api.recheck_github_auth(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let checked = checking.await;
+            let _ = this.update_in(cx, |this, window, cx| match checked {
+                Ok(Some(auth)) => this.show(auth, window, cx),
+                Ok(None) => this.reread(window, cx),
+                Err(err) => {
+                    Notice::error("Couldn't check the GitHub account", notice::message(&err))
+                        .show(window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     fn show(&mut self, auth: GithubAuthInfo, window: &mut Window, cx: &mut Context<Self>) {
         let placeholder = if auth.client_id_set {
             CLIENT_ID_SAVED
@@ -393,13 +411,39 @@ impl GithubSection {
             .rounded(s.radius_md)
             .border_1()
             .border_color(s.border)
+            // The login line, with Check again at its end: link xs, its padding and the 4px it
+            // stands taller than the line taken back, so the card keeps its lines' height.
             .child(
                 div()
-                    .debug_selector(|| "github login".into())
-                    .text_size(font_size::SM)
-                    .font_weight(font_weight::MEDIUM)
-                    .text_color(s.foreground)
-                    .child(login_line(auth)),
+                    .flex()
+                    .items_center()
+                    .gap(space::S2)
+                    .child(
+                        div()
+                            .debug_selector(|| "github login".into())
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(font_size::SM)
+                            .font_weight(font_weight::MEDIUM)
+                            .text_color(s.foreground)
+                            .child(login_line(auth)),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "github check again".into())
+                            .flex_none()
+                            .my(-space::S0_5)
+                            .mr(-space::S2)
+                            .child(
+                                Button::new("github-check-again")
+                                    .variant(ButtonVariant::Link)
+                                    .size(ButtonSize::Xs)
+                                    .label("Check again")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.recheck(window, cx);
+                                    })),
+                            ),
+                    ),
             )
             .when_some(source_line(auth), |lines, line| {
                 lines.child(muted(line, "github source"))
@@ -904,6 +948,70 @@ mod tests {
             let auth = harness.view.read_with(cx, |view, _| view.auth().cloned());
             assert_eq!(auth.map(|a| a.source), Some(TokenSource::None));
             assert!(harness.shows("github paste token", cx));
+        }
+    }
+
+    mod check_again {
+        use super::*;
+
+        #[gpui::test]
+        fn should_check_the_sign_in_again_and_show_it(cx: &mut TestAppContext) {
+            let (harness, cx) = Harness::open(saved_token(), cx);
+            harness.api.set_github(signed_out());
+
+            harness.click("github check again", cx);
+
+            assert_eq!(harness.api.github_rechecks(), 1);
+            assert_eq!(
+                harness.view.read_with(cx, |view, _| view.auth().cloned()),
+                Some(signed_out())
+            );
+        }
+
+        #[gpui::test]
+        fn should_read_the_sign_in_as_before_from_a_daemon_older_than_the_check(
+            cx: &mut TestAppContext,
+        ) {
+            let (harness, cx) = Harness::open(saved_token(), cx);
+            harness.api.predate_github_recheck();
+            harness.api.set_github(signed_out());
+
+            harness.click("github check again", cx);
+
+            assert_eq!(
+                harness.view.read_with(cx, |view, _| view.auth().cloned()),
+                Some(signed_out())
+            );
+        }
+
+        #[gpui::test]
+        fn should_toast_why_the_check_failed(cx: &mut TestAppContext) {
+            let (harness, cx) = Harness::open(saved_token(), cx);
+            harness.api.fail_next("GitHub is down");
+
+            harness.click("github check again", cx);
+
+            let shown = cx.update(|_, cx| crate::notice::shown(cx));
+            let toast = shown.last().expect("a toast");
+            assert_eq!(toast.title, "Couldn't check the GitHub account");
+            assert_eq!(
+                harness.view.read_with(cx, |view, _| view.auth().cloned()),
+                Some(saved_token()),
+                "as it was"
+            );
+        }
+
+        #[gpui::test]
+        fn should_sit_in_the_card_on_its_first_line(cx: &mut TestAppContext) {
+            let (_harness, cx) = Harness::open(saved_token(), cx);
+
+            let card = cx.debug_bounds("github status").expect("the card");
+            let link = cx.debug_bounds("github check again").expect("the link");
+            let login = cx.debug_bounds("github login").expect("the login line");
+
+            assert!(inside(link, card));
+            assert_eq!(link.center().y, login.center().y);
+            assert!(link.left() >= login.right());
         }
     }
 

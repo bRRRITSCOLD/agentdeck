@@ -520,7 +520,11 @@ impl Shell {
             let sidebar = sidebar.read(cx);
             (sidebar.selection(), sidebar.snapshot().clone())
         };
+        let opened = selection == Selection::Settings && self.selection != Some(selection);
         self.selection = Some(selection);
+        if opened && let Some(settings) = &self.settings {
+            settings.update(cx, |settings, cx| settings.opened(window, cx));
+        }
         if let Some(view) = &self.pull_requests {
             view.update(cx, |view, cx| {
                 view.set_snapshot(snapshot, cx);
@@ -1411,6 +1415,29 @@ mod tests {
                     assert!(shell.settings.is_some());
                 });
                 assert_eq!(shown_workspace(&shell, cx), None);
+            }
+
+            #[gpui::test]
+            fn should_check_the_github_sign_in_again_each_time_settings_opens(
+                cx: &mut TestAppContext,
+            ) {
+                let connector = Rc::new(FakeConnector::default());
+                let api = workspace_with_a_pane();
+                let _remote = connector.then_connect_to(api.clone());
+                let shell = open(connector, cx);
+                let sidebar = shell.read_with(cx, |shell, _| shell.sidebar.clone().unwrap());
+                let select = |selection: Selection, cx: &mut TestAppContext| {
+                    sidebar.update(cx, |sidebar, cx| sidebar.select(selection, cx));
+                    cx.run_until_parked();
+                };
+                assert_eq!(api.github_rechecks(), 0, "not while it isn't shown");
+
+                select(Selection::Settings, cx);
+                assert_eq!(api.github_rechecks(), 1);
+                select(Selection::PullRequests, cx);
+                select(Selection::Settings, cx);
+
+                assert_eq!(api.github_rechecks(), 2);
             }
 
             #[gpui::test]

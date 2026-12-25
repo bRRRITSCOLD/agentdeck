@@ -22,6 +22,20 @@ pub(crate) async fn github_auth_get(
     Ok(HttpResponseOk(rqctx.context().github.info()))
 }
 
+/// Reads the token's sources again and checks the token with GitHub (`viewer { login }`), as
+/// after a 401, then answers as `GET /v1/github/auth`. Clients get `github_auth` when the
+/// source, the login or whether GitHub rejects the token changed. No PR sync runs.
+#[endpoint { method = POST, path = "/v1/github/auth/refresh" }]
+pub(crate) async fn github_auth_refresh(
+    rqctx: RequestContext<ApiContext>,
+    _auth: Authorized,
+) -> Result<HttpResponseOk<GithubAuthInfo>, HttpError> {
+    let github = &rqctx.context().github;
+    // No token, or a rejected one, is an answer too: the info says which.
+    let _ = github.reread().await;
+    Ok(HttpResponseOk(github.info()))
+}
+
 /// Checks a pasted token with GitHub and saves it in the system keyring, replacing any saved
 /// one; PR sync syncs at once. A blank token, or one GitHub answers 401 for, is 422
 /// `invalid_token`; no keyring is 503 `no_keyring`; any other GitHub failure is 502
