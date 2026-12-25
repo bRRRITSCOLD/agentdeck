@@ -4,13 +4,35 @@
 //! `Root > AgentdeckDialog > Dialog`) and the focused handle's id. Of the keys, it names only Tab
 //! and Shift-Tab, never what was typed. With the target off it installs nothing, so it costs
 //! nothing.
+//!
+//! Focus can stay put while its ring goes: a button rings only while the last input was the
+//! keyboard (GPUI's `focus_visible`), and any mouse move, even one that doesn't move the
+//! pointer, counts as mouse input. So each line after a Tab says whether the ring shows, and
+//! every mouse move for 3 s after a Tab is logged with where the pointer went and whether it
+//! moved at all ([`mouse_probe`]).
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use gpui::{App, Context, FocusHandle, KeyContext, Keystroke, Subscription, Window};
+use gpui::{
+    App, Context, DispatchPhase, FocusHandle, Global, IntoElement, KeyContext, Keystroke,
+    MouseMoveEvent, Pixels, Point, Styled as _, Subscription, Window, canvas,
+};
 
 /// How long after a Tab the log looks at focus again, to catch focus taken a moment later.
 const SETTLE: Duration = Duration::from_millis(250);
+
+/// How long after a Tab the log reports mouse moves.
+const MOVES_AFTER_TAB: Duration = Duration::from_secs(3);
+
+/// What the mouse log remembers: when Tab was last pressed, and where the last mouse move put
+/// the pointer. Set only while the log is on.
+#[derive(Default)]
+struct Probe {
+    last_tab: Option<Instant>,
+    last_move: Option<Point<Pixels>>,
+}
+
+impl Global for Probe {}
 
 /// Starts logging focus in the window of the view `cx` belongs to, whose element tracks
 /// `root`: each Tab and Shift-Tab with where focus was, which action took it and where focus
@@ -25,25 +47,35 @@ pub fn watch<V: 'static>(
     if !tracing::enabled!(tracing::Level::DEBUG) {
         return Vec::new();
     }
+    cx.set_global(Probe::default());
     let pressed = cx.intercept_keystrokes(|event, window, cx| {
         let Some(key) = navigation(&event.keystroke) else {
             return;
         };
+        cx.global_mut::<Probe>().last_tab = Some(Instant::now());
         tracing::debug!(
             "{key} pressed at {}",
             place(&event.context_stack, window, cx)
         );
         window.defer(cx, move |window, cx| {
-            tracing::debug!("after {key}: {}", focused(window, cx));
+            tracing::debug!("after {key}: {}; {}", focused(window, cx), ring(window));
         });
         window.on_next_frame(move |window, cx| {
-            tracing::debug!("a frame after {key}: {}", focused(window, cx));
+            tracing::debug!(
+                "a frame after {key}: {}; {}",
+                focused(window, cx),
+                ring(window)
+            );
         });
         let handle = window.window_handle();
         cx.spawn(async move |cx| {
             cx.background_executor().timer(SETTLE).await;
             let _ = handle.update(cx, |_, window, cx| {
-                tracing::debug!("{SETTLE:?} after {key}: {}", focused(window, cx));
+                tracing::debug!(
+                    "{SETTLE:?} after {key}: {}; {}",
+                    focused(window, cx),
+                    ring(window)
+                );
             });
         })
         .detach();
@@ -71,6 +103,59 @@ pub fn watch<V: 'static>(
         );
     });
     vec![pressed, handled, entered, left, lost]
+}
+
+/// An element that logs, while the log is on, each mouse move for [`MOVES_AFTER_TAB`] after a
+/// Tab: where the pointer went, whether it moved since the last move, and the time since the
+/// Tab. A move that doesn't move the pointer still turns a focused button's ring off. Put it in
+/// the window's root view; it takes no room and no events. `None` while the log is off.
+pub fn mouse_probe(cx: &App) -> Option<impl IntoElement + use<>> {
+    cx.try_global::<Probe>()?;
+    let probe = canvas(
+        |_, _, _| {},
+        |_, _, window, _| {
+            window.on_mouse_event(|event: &MouseMoveEvent, phase, _, cx| {
+                if phase != DispatchPhase::Capture {
+                    return;
+                }
+                let probe = cx.global_mut::<Probe>();
+                let before = probe.last_move.replace(event.position);
+                let Some(since) = (probe.last_tab).map(|tab| tab.elapsed()) else {
+                    return;
+                };
+                if since > MOVES_AFTER_TAB {
+                    return;
+                }
+                let moved = match before {
+                    Some(before) if before == event.position => "not moved".to_owned(),
+                    Some(before) => {
+                        let (dx, dy) = (event.position.x - before.x, event.position.y - before.y);
+                        format!("moved by ({:.0}, {:.0})", f32::from(dx), f32::from(dy))
+                    }
+                    None => "first move seen".to_owned(),
+                };
+                tracing::debug!(
+                    "mouse move {since:?} after tab at ({:.0}, {:.0}), {moved}, button {:?}: \
+                     ring hidden",
+                    f32::from(event.position.x),
+                    f32::from(event.position.y),
+                    event.pressed_button,
+                );
+            });
+        },
+    )
+    .absolute()
+    .size_full();
+    Some(probe)
+}
+
+/// Whether a focused button shows its ring now: only while the last input was the keyboard.
+fn ring(window: &Window) -> &'static str {
+    if window.last_input_was_keyboard() {
+        "ring shown"
+    } else {
+        "ring hidden: the last input was the mouse"
+    }
 }
 
 /// `"tab"` or `"shift-tab"` for those keys with no other modifier, else `None`: the log never
@@ -114,8 +199,8 @@ mod tests {
 
     use brrritscold_core_gpui::Root;
     use gpui::{
-        AppContext as _, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-        Styled as _, TestAppContext, VisualTestContext, div,
+        AppContext as _, InteractiveElement as _, ParentElement as _, Render, TestAppContext,
+        VisualTestContext, div,
     };
     use tracing_subscriber::EnvFilter;
 
@@ -199,11 +284,12 @@ mod tests {
     }
 
     impl Render for Page {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             div()
                 .key_context("Page")
                 .track_focus(&self.root)
                 .size_full()
+                .children(mouse_probe(cx))
                 .child(
                     div()
                         .key_context("First")
@@ -281,6 +367,61 @@ mod tests {
         );
         assert!(text.contains("tab handled by root::Tab"), "{text}");
         assert!(text.contains("after tab: Root > Page > Second"), "{text}");
+    }
+
+    #[gpui::test]
+    fn should_say_the_ring_shows_after_a_tab(cx: &mut TestAppContext) {
+        let (captured, _guard, _, cx) = open("agentdeck_gui::focus=debug", cx);
+
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+
+        let text = captured.text();
+        assert!(text.contains("after tab: Root > Page > Second"), "{text}");
+        assert!(text.contains("; ring shown"), "{text}");
+    }
+
+    #[gpui::test]
+    fn should_log_a_mouse_move_after_a_tab_and_whether_it_moved(cx: &mut TestAppContext) {
+        let (captured, _guard, _, cx) = open("agentdeck_gui::focus=debug", cx);
+        let at = gpui::point(gpui::px(40.), gpui::px(10.));
+        cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+
+        cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+        cx.simulate_mouse_move(
+            gpui::point(gpui::px(43.), gpui::px(14.)),
+            None,
+            gpui::Modifiers::none(),
+        );
+        cx.run_until_parked();
+
+        let text = captured.text();
+        assert!(text.contains("after tab at (40, 10), not moved"), "{text}");
+        assert!(
+            text.contains("after tab at (43, 14), moved by (3, 4)"),
+            "{text}"
+        );
+        assert!(text.contains("ring hidden"), "{text}");
+    }
+
+    #[gpui::test]
+    fn should_log_no_mouse_move_before_any_tab(cx: &mut TestAppContext) {
+        let (captured, _guard, _, cx) = open("agentdeck_gui::focus=debug", cx);
+
+        cx.simulate_mouse_move(
+            gpui::point(gpui::px(40.), gpui::px(10.)),
+            None,
+            gpui::Modifiers::none(),
+        );
+        cx.run_until_parked();
+
+        assert!(
+            !captured.text().contains("mouse move"),
+            "{}",
+            captured.text()
+        );
     }
 
     #[gpui::test]
