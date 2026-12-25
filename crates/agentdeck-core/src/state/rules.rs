@@ -41,16 +41,21 @@ pub const RECENT_OUTPUT: Duration = Duration::from_secs(2);
 /// Output this soon after a resize is the program redrawing for its new size, not work.
 pub const RESIZE_REDRAW: Duration = Duration::from_millis(300);
 
+/// Output this soon after input from the user is the program echoing it or redrawing for it
+/// (`less` scrolled by the wheel's arrow keys), not work.
+pub const INPUT_ECHO: Duration = Duration::from_millis(300);
+
 /// The last output that counts as recent output (spec §7, "No match"), at times passed in as
 /// a monotonic offset, as [`StateTracker`](super::StateTracker)'s are. Output within
-/// [`RESIZE_REDRAW`] of a resize doesn't count, and neither does what a new shell prints
-/// before anything is typed into it: its prompt, drawn and redrawn. Nor does what a shell
-/// prints while it is itself in the pane's foreground, running no command: its prompt, the
-/// echo of what is typed at it.
+/// [`RESIZE_REDRAW`] of a resize doesn't count, nor output within [`INPUT_ECHO`] of input,
+/// and neither does what a new shell prints before anything is typed into it: its prompt,
+/// drawn and redrawn. Nor does what a shell prints while it is itself in the pane's
+/// foreground, running no command: its prompt, the echo of what is typed at it.
 #[derive(Debug, Clone, Default)]
 pub struct LastOutput {
     at: Option<Duration>,
     resized: Option<Duration>,
+    typed: Option<Duration>,
     awaiting_input: bool,
     shell_in_front: bool,
 }
@@ -72,7 +77,8 @@ impl LastOutput {
     /// The pane printed at `now`.
     pub fn printed(&mut self, now: Duration) {
         let redraw = (self.resized).is_some_and(|at| now.saturating_sub(at) < RESIZE_REDRAW);
-        if !redraw && !self.awaiting_input && !self.shell_in_front {
+        let echo = (self.typed).is_some_and(|at| now.saturating_sub(at) < INPUT_ECHO);
+        if !redraw && !echo && !self.awaiting_input && !self.shell_in_front {
             self.at = Some(now);
         }
     }
@@ -82,9 +88,11 @@ impl LastOutput {
         self.resized = Some(now);
     }
 
-    /// Something was typed into the pane.
-    pub fn typed(&mut self) {
+    /// Input from the user reaches the pane at `at`, which may be ahead of the output read so
+    /// far: an Enter written after a pause.
+    pub fn typed(&mut self, at: Duration) {
         self.awaiting_input = false;
+        self.typed = Some(self.typed.map_or(at, |typed| typed.max(at)));
     }
 
     /// Whether a shell pane's shell is itself in its foreground, with no command running, as
@@ -760,6 +768,63 @@ min_ms = 400
             }
         }
 
+        /// Input the pane got from the user: keys, the wheel as arrow keys, `agent send`.
+        mod input {
+            use super::*;
+
+            #[test]
+            fn should_not_count_the_echo_right_after_input() {
+                let mut output = LastOutput::agent();
+                output.typed(ms(5_000));
+                output.printed(ms(5_050));
+                assert_eq!(state_at(&output, ms(5_100)), AgentState::Unknown);
+            }
+
+            #[test]
+            fn should_count_output_400_ms_after_input() {
+                let mut output = LastOutput::agent();
+                output.typed(ms(5_000));
+                output.printed(ms(5_050));
+                output.printed(ms(5_400));
+                assert_eq!(state_at(&output, ms(5_450)), AgentState::Working);
+            }
+
+            #[test]
+            fn should_keep_output_from_before_the_input() {
+                let mut output = LastOutput::agent();
+                output.printed(ms(4_900));
+                output.typed(ms(5_000));
+                output.printed(ms(5_050));
+                assert_eq!(output.since(ms(5_100)), Some(ms(200)));
+            }
+
+            #[test]
+            fn should_not_count_the_echo_of_input_still_to_be_written() {
+                // `agent send`'s Enter goes in 200 ms after its message.
+                let mut output = LastOutput::agent();
+                output.typed(ms(5_200));
+                output.printed(ms(5_100));
+                output.printed(ms(5_450));
+                assert_eq!(state_at(&output, ms(5_480)), AgentState::Unknown);
+            }
+
+            #[test]
+            fn should_leave_a_rule_match_to_the_rules() {
+                let rules = RuleSet::from_toml(
+                    "agent = \"a\"\n[[rule]]\nstate = \"working\"\ntitle_regex = '^busy'\n",
+                )
+                .expect("parse");
+                let mut output = LastOutput::agent();
+                output.typed(ms(5_000));
+                output.printed(ms(5_050));
+                let observation = Observation {
+                    since_output: output.since(ms(5_100)),
+                    ..titled("busy")
+                };
+                assert_eq!(rules.evaluate(&observation), AgentState::Working);
+            }
+        }
+
         mod shell {
             use super::*;
 
@@ -775,7 +840,7 @@ min_ms = 400
             fn should_count_output_once_something_is_typed() {
                 let mut output = LastOutput::shell();
                 output.printed(ms(30));
-                output.typed();
+                output.typed(ms(100));
                 output.printed(ms(3_000));
                 assert_eq!(state_at(&output, ms(3_100)), AgentState::Working);
             }
@@ -783,7 +848,7 @@ min_ms = 400
             #[test]
             fn should_not_count_a_redraw_after_a_resize_once_typed_into() {
                 let mut output = LastOutput::shell();
-                output.typed();
+                output.typed(ms(100));
                 output.resized(ms(5_000));
                 output.printed(ms(5_200));
                 assert_eq!(state_at(&output, ms(5_300)), AgentState::Unknown);
@@ -798,7 +863,7 @@ min_ms = 400
                 /// A shell that has been typed into, so only the foreground decides.
                 fn typed_into() -> LastOutput {
                     let mut output = LastOutput::shell();
-                    output.typed();
+                    output.typed(ms(100));
                     output
                 }
 

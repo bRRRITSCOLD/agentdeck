@@ -518,6 +518,40 @@ mod post_v1_panes_id_input {
     use super::*;
 
     #[tokio::test]
+    async fn should_read_an_agent_at_work_on_a_submitted_message_as_working_200() {
+        let daemon = TestDaemon::start().await;
+        let place = Place::new(&daemon).await;
+        // An agent with no rules, so only its output says it works: silent until it reads a
+        // message, then printing for 3 s.
+        let script = "stty -echo; read line; \
+                      for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do echo tick; sleep 0.2; done; \
+                      sleep 60";
+        let new = agentdeck_client::types::NewPane {
+            kind: PaneKind::Agent,
+            agent: Some(Agent::Other),
+            ..place.new_pane(&sh(script))
+        };
+        let pane = (daemon.client.pane_create().body(new).send().await)
+            .expect("launch an agent")
+            .into_inner();
+
+        daemon
+            .client
+            .pane_input()
+            .id(pane.id)
+            .body(PaneInput {
+                text: "work on this".into(),
+                when: InputWhen::Now,
+                submit: true,
+            })
+            .send()
+            .await
+            .expect("submit a message");
+
+        in_state(&daemon.client, pane.id, AgentState::Working).await;
+    }
+
+    #[tokio::test]
     async fn should_type_the_text_now_202() {
         let daemon = TestDaemon::start().await;
         let place = Place::new(&daemon).await;
