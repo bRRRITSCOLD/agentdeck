@@ -2,6 +2,9 @@
 //! view takes a fake in tests. The real one is the connected [`Daemon`]. A failed call reads
 //! as the daemon's own message, through [`ApiError`].
 
+use std::future::Future;
+use std::time::Duration;
+
 use agentdeck_client::daemon::Daemon;
 use agentdeck_client::panes::{self, pane_if_any};
 use agentdeck_client::types::{
@@ -23,10 +26,10 @@ use crate::runtime;
 
 /// The daemon's API, as the GUI uses it.
 pub trait Api: Send + Sync {
-    /// Everything the sidebar shows, read fresh.
+    /// Everything the sidebar shows, read fresh, within [`READ_LIMIT`].
     fn snapshot(&self, cx: &App) -> Task<anyhow::Result<Snapshot>>;
 
-    /// `workspace`'s tabs and the panes in their layouts.
+    /// `workspace`'s tabs and the panes in their layouts, read within [`READ_LIMIT`].
     fn panes(&self, workspace: WorkspaceId, cx: &App) -> Task<anyhow::Result<WorkspacePanes>>;
 
     /// Adds a tab titled `shell` to `workspace`, running a shell in `dir` as its one pane;
@@ -202,11 +205,14 @@ pub struct WorkspacePanes {
 
 impl Api for Daemon {
     fn snapshot(&self, cx: &App) -> Task<anyhow::Result<Snapshot>> {
-        runtime::spawn(cx, snapshot(self.client.clone()))
+        runtime::spawn(cx, within(READ_LIMIT, snapshot(self.client.clone())))
     }
 
     fn panes(&self, workspace: WorkspaceId, cx: &App) -> Task<anyhow::Result<WorkspacePanes>> {
-        runtime::spawn(cx, panes(self.client.clone(), workspace))
+        runtime::spawn(
+            cx,
+            within(READ_LIMIT, panes(self.client.clone(), workspace)),
+        )
     }
 
     fn new_shell_tab(
@@ -503,6 +509,24 @@ impl Api for Daemon {
 }
 
 /// Reads a [`WorkspacePanes`]: the tabs, then each pane in their layouts.
+/// How long a read of what a view shows ([`Api::snapshot`], [`Api::panes`]) may take before it
+/// counts as failed (spec §11 Sidebar, #470). The client has no time limit of its own, so a
+/// daemon that took the request but never answers, stuck on a lock say, would hold the read,
+/// and every read asked for after it, forever, with nothing on screen to say so. The daemon is
+/// on this machine: a read takes milliseconds, a busy one well under a second.
+pub const READ_LIMIT: Duration = Duration::from_secs(10);
+
+/// `read`, failing once it has taken longer than `limit`, the daemon's answer still to come.
+async fn within<T>(
+    limit: Duration,
+    read: impl Future<Output = anyhow::Result<T>>,
+) -> anyhow::Result<T> {
+    match tokio::time::timeout(limit, read).await {
+        Ok(read) => read,
+        Err(_) => anyhow::bail!("it didn't answer within {limit:?}"),
+    }
+}
+
 async fn panes(client: Client, workspace: WorkspaceId) -> anyhow::Result<WorkspacePanes> {
     let tabs = client
         .tab_list()
@@ -1524,6 +1548,37 @@ pub(crate) mod fake {
         fn cancel_sign_in(&self, _cx: &App) -> Task<anyhow::Result<()>> {
             *self.cancelled_sign_ins.lock().unwrap() += 1;
             Task::ready(Ok(()))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    mod within {
+        use super::*;
+
+        #[tokio::test]
+        async fn should_give_a_read_that_answers_in_time() {
+            let read = within(Duration::from_secs(5), async { Ok(7) }).await;
+
+            assert_eq!(read.unwrap(), 7);
+        }
+
+        /// A daemon that takes the connection and never answers: the listener's backlog
+        /// accepts it, and nobody reads the request.
+        #[tokio::test]
+        async fn should_fail_a_read_of_a_daemon_that_never_answers() {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let client = agentdeck_client::authenticated(&url, "token").unwrap();
+
+            let read = within(Duration::from_millis(200), snapshot(client)).await;
+
+            let err = read.expect_err("no answer");
+            assert_eq!(err.to_string(), "it didn't answer within 200ms");
+            drop(listener);
         }
     }
 }
