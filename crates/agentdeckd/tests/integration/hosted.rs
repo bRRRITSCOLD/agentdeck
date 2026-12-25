@@ -260,19 +260,28 @@ mod last_hosted {
         run(&daemon.client, pane.id, "claude").await;
         hosting(&daemon.client, pane.id, Some(Agent::Claude)).await;
         let mut ws = Ws::connect(&daemon).await;
+        // The pane reads as hosting a moment before the `changed` that says so is sent (it
+        // follows the database write), so that one may still be on its way: let it pass.
+        while ws.quiet_for(Duration::from_millis(500)).await.is_some() {}
 
         exit_agent(&daemon.client, pane.id).await;
-        ws.until(|frame| match frame {
-            Frame::Message(ServerMessage::Changed {
-                entity: Entity::Pane,
-                id,
-            }) if id == pane.id.to_string() => Some(()),
-            _ => None,
-        })
-        .await;
+        // The `changed` after which the pane hosts no agent; any other one (its folder) is
+        // skipped.
+        let read = loop {
+            ws.until(|frame| match frame {
+                Frame::Message(ServerMessage::Changed {
+                    entity: Entity::Pane,
+                    id,
+                }) if id == pane.id.to_string() => Some(()),
+                _ => None,
+            })
+            .await;
+            let read = read(&daemon.client, pane.id).await;
+            if read.hosted_agent.is_none() {
+                break read;
+            }
+        };
 
-        let read = read(&daemon.client, pane.id).await;
-        assert_eq!(read.hosted_agent, None);
         let last = read.last_hosted.expect("found before the event");
         assert_eq!(last.agent, Agent::Claude);
         assert_eq!(last.session_id, claude_session(&daemon, pane.id));
