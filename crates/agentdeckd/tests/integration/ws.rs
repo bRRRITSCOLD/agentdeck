@@ -579,6 +579,20 @@ mod get_v1_ws {
             .await;
         }
 
+        /// Draws frames until `pane`'s next state, and returns it.
+        async fn next_state(ws: &mut Ws, screen: &mut Screen, pane: PaneId) -> AgentState {
+            ws.until(|frame| {
+                screen.take(&frame);
+                match frame {
+                    Frame::Message(ServerMessage::State { pane: p, state }) if p == pane => {
+                        Some(state)
+                    }
+                    _ => None,
+                }
+            })
+            .await
+        }
+
         async fn resize(ws: &mut Ws, screen: &mut Screen) {
             ws.send(ClientMessage::Resize {
                 channel: 1,
@@ -661,6 +675,38 @@ mod get_v1_ws {
 
             ws.type_bytes(1, PRINTING).await;
             until_state(&mut ws, &mut screen, pane, AgentState::Working).await;
+        }
+
+        #[tokio::test]
+        async fn should_turn_unknown_not_done_at_the_prompt_after_a_command() {
+            let daemon = TestDaemon::start().await;
+            let (pane, mut ws, mut screen) = shell(&daemon).await;
+            ws.type_bytes(1, PRINTING).await;
+            until_state(&mut ws, &mut screen, pane, AgentState::Working).await;
+
+            assert_eq!(
+                next_state(&mut ws, &mut screen, pane).await,
+                AgentState::Unknown
+            );
+        }
+
+        #[tokio::test]
+        async fn should_turn_idle_not_done_when_a_shell_rule_reads_idle_after_a_command() {
+            let daemon = daemon_with_shell_rules().await;
+            let (pane, mut ws, mut screen) = shell(&daemon).await;
+            // Prints for 3 s, then sets the title `shell.toml` reads as idle.
+            ws.type_bytes(
+                1,
+                b"sh -c 'for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do echo tick; sleep 0.2; \
+                  done; printf \"\\033]0;idle\\007\"'\r",
+            )
+            .await;
+            until_state(&mut ws, &mut screen, pane, AgentState::Working).await;
+
+            assert_eq!(
+                next_state(&mut ws, &mut screen, pane).await,
+                AgentState::Idle
+            );
         }
     }
 
