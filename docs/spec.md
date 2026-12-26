@@ -1,6 +1,6 @@
-# agentdeck v1 spec
+# agentdeck spec
 
-The decisions behind this spec, and their reasons, are in [the v1 map](https://github.com/bRRRITSCOLD/agentdeck/issues/1). This file is the build contract: what to build, not why. When code and spec disagree, change one of them in the same PR.
+The decisions behind this spec, and their reasons, are in [the v1 map](https://github.com/bRRRITSCOLD/agentdeck/issues/1) and, for v1.1, [#17](https://github.com/bRRRITSCOLD/agentdeck/issues/17). This file is the build contract: what to build, not why. When code and spec disagree, change one of them in the same PR.
 
 ## 1. Programs and crates
 
@@ -131,7 +131,7 @@ A **Suggestion** is a Repository one of a Workspace's Panes works in that the Wo
 - **Which Repositories count:** each `owner/name` is confirmed with GitHub once per run (REST `GET /repos/{owner}/{repo}`, as a lookup, §8), which gives its id and its name now; the answer, the Repository or that GitHub can't see one, is kept in memory for the run, so a name is asked about once however many Panes and Workspaces work in it. One GitHub can't see is never suggested. A failed call keeps nothing and is tried again on the next read. Signed out (no token, or one GitHub rejects), only a Repository agentdeck keeps by that name (§3), ignoring case, and that isn't Unreachable is suggested. Then the Repositories the Workspace links go; one other Workspaces link stays. An archived Workspace has none.
 - **Dismissals** (Not now, and unlinks made in the GUI) are GUI state (§11), never the daemon's: the daemon's Suggestions aren't filtered by them.
 
-v1.1 adds `channels`, `channel_members` and `messages` in their own migration.
+v1.1 adds agent names, `channels`, `channel_members` and `messages` (§14), then `canvas_nodes` (§15), in migrations of their own.
 
 ## 4. HTTP API (`/v1`, dropshot)
 
@@ -195,7 +195,7 @@ Every pane in a response (`POST` and `GET` on `/v1/panes`) carries `hosted_agent
 
 ## 5. WebSocket (`/v1/ws`)
 
-One connection per client.
+One connection per client. A `channel` in this section is a **terminal stream**, the number a client picks when it attaches to a pane, not the channels agents post to (§14).
 - **Binary frames** carry terminal bytes: `[u32 channel, big-endian][bytes]`. Client → daemon is PTY input; daemon → client is a snapshot or live output.
 - **Text frames** are JSON tagged with `t`.
 
@@ -390,7 +390,7 @@ min_ms = 400                   # a new state must hold this long before it is pu
 
 agentdeck doesn't brief agents. There are no tasks, no comments, no workspace Instructions, no launch prompt (§6) and no brief: an agent reads its own CLAUDE.md or AGENTS.md, and you hand it work by pasting into its pane or with `agentdeck agent send <pane> <text>` (§10), which waits until the pane is `idle` or `done` (§4).
 
-- **Nothing types on its own:** the daemon types into a pane only what a client sends with `input` (§4).
+- **Nothing types on its own:** the daemon types into a pane only what a client sends with `input` (§4). In v1.1 it also types the posts of the channels an agent is in (§14).
 - A pane links to nothing: no task, no PR. Tasks come back later as a board, a separate effort.
 
 ## 10. CLI
@@ -602,12 +602,224 @@ There is no e2e tier. GPUI's headless context doesn't advance real sockets, so a
 
 v1: §1–§12, the tabs and split-pane layout (Penpot pages "Screens · Main", "· Settings", "· Dialogs" and "· Daemon").
 
-v1.1: the **canvas and channels together** (Penpot page "Canvas", #17).
-- Each workspace's home view is a canvas of agent nodes that zoom in stages.
-- Channel hubs, with member and listener edges.
-- Orchestrator nodes.
-- Focus into v1's split view.
-- The `channels`, `channel_members`, `messages` and `canvas_nodes` tables.
-- `agentdeck send <channel>`, reading a channel from the CLI, and delivery through `input` `when: "idle"`.
+v1.1: **channels** (§14) and the **canvas** (§15) together, since the canvas's lines are the channels (Penpot page "Canvas", [#17](https://github.com/bRRRITSCOLD/agentdeck/issues/17)). §14 and §15 are the contract to build; nothing in them is in v1. Built in this order: channels in the daemon, delivery, the CLI, then the canvas. The issue that builds a part folds what it changes in §2–§12 into those sections.
 
-v1's split view stays: v1.1's Focus mode opens it.
+**Orchestrators**, agents marked as leading others, come last in v1.1. How an agent becomes one and who its workers are is settled in [#487](https://github.com/bRRRITSCOLD/agentdeck/issues/487), not here.
+
+## 14. Channels (v1.1)
+
+A **channel** is a named place in one Workspace where its agents and the user post. A post is kept in the channel's history and typed into every other member's pane once that agent is ready for it.
+
+**Two meanings of "channel":** in this spec, the glossary and the UI, a channel is the one above. The number a client picks when it attaches to a pane (§5) is a **terminal stream**. In code its type `ws::Channel` becomes `ws::StreamId`. On the wire its field stays `channel`, so an older daemon and a newer client, or the reverse, can still attach.
+
+### Agent names
+
+A post says who wrote it, so agents need names. A pane's title won't do: the agent changes it as it works.
+
+- Every pane that runs or has run an agent has a **name**, unique in its Workspace: 1 to 32 characters of `a-z`, `0-9` and `-`, starting with a letter or digit. `user` is reserved.
+- The daemon names a pane when its agent first starts, in an agent pane or hosted in a shell (§7): `claude`, then `claude-2`, `claude-3`; `codex` likewise; `agent` for any other. The migration names the agent panes that already exist the same way.
+- The name stays with the pane for good, through restarts, respawns and another agent being hosted there, until the user renames it. A shell that never hosted an agent has none (null).
+- Set it with `name` on `POST /v1/panes`, `PATCH /v1/panes/{id}`, `agent new --name`, `agent rename`, or in the GUI (§15).
+
+### Data
+
+One migration adds:
+
+```sql
+ALTER TABLE panes ADD COLUMN name TEXT;  -- its agent's name, unique in its Workspace; NULL until it runs an agent
+CREATE TABLE channels (
+  id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL REFERENCES workspaces ON DELETE CASCADE,
+  name TEXT NOT NULL,                -- the same characters as an agent's name, without the '#'
+  agent_posts INTEGER NOT NULL DEFAULT 0, -- agent posts since the user last posted or resumed it
+  paused_after INTEGER,              -- the last message delivered before it paused; NULL while it isn't paused
+  created_at TEXT NOT NULL,
+  UNIQUE (workspace_id, name)
+);
+CREATE TABLE channel_members (
+  channel_id TEXT NOT NULL REFERENCES channels ON DELETE CASCADE,
+  pane_id TEXT NOT NULL REFERENCES panes ON DELETE CASCADE,
+  role TEXT NOT NULL,                -- 'member' posts and receives | 'listener' only receives
+  delivered INTEGER NOT NULL,        -- the last message this member is done with: typed, or never meant for it
+  joined_at TEXT NOT NULL,
+  PRIMARY KEY (channel_id, pane_id)
+);
+CREATE TABLE messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, -- a number, so the order is exact
+  channel_id TEXT NOT NULL REFERENCES channels ON DELETE CASCADE,
+  pane_id TEXT REFERENCES panes ON DELETE SET NULL, -- the pane that posted it; NULL for the user, and once the pane is gone
+  author TEXT NOT NULL,              -- the agent's name when it posted, or 'user'
+  text TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX messages_by_channel ON messages (channel_id, id);
+```
+
+- **Members** are panes, not agents: a pane in the channel's Workspace that runs an agent, has an exited one, or hosts one as it joins. Joining a shell that hosts none is `no_agent`. A pane can be in any number of channels.
+- **History** is kept until the channel or its Workspace is deleted. Renaming or closing a pane leaves the author's name on what it posted.
+
+### Posting
+
+- A **member** posts as its agent. A **listener** can't post (`listen_only`), nor can an agent that isn't in the channel (`not_member`). The user can post to any channel without joining it, and isn't counted among its members.
+- A post is up to 16 KiB of text, not blank once trimmed (`invalid_message`). It is stored before the request answers.
+- **The author is taken on trust.** Every pane and the user share one token (§2), so an agent that set out to post as the user could. The pause below guards against loops, not against a hostile agent.
+
+### Delivery
+
+- **What waits for a member:** the channel's messages after its `delivered`, less its own. A new member starts at the newest message, so it isn't sent what came before it; it can read that with `channel log`. Changing role keeps its place.
+- **When:** the pane's state is `idle` or `done` (§7), as for `input` `when: "idle"` (§4). Never while it is `working`, `unknown` or `exited`, and never while it is `blocked`, since typed text would answer its dialog. An agent with no rules (§7) never reads `idle`, so its posts only wait.
+- **Not over the user's typing:** posts also wait while the pane holds something a client typed or pasted and hasn't sent, since the post's Enter would send both. That is over once the user presses Enter, Ctrl-C or Ctrl-U, the agent starts working, or 2 minutes pass with no more typing.
+- **As one message:** everything waiting for the pane, across its channels, is submitted (`submit: true`, §4) as one message, oldest first, each post starting a line as `#impl (lead): <text>`, or `#impl (user): <text>` for the user's. So three posts that came in while an agent worked cost it one turn. One message holds at most 20 posts and 32 KiB; the rest go in the next.
+- **The next message** waits until the agent has left `idle`/`done` and come back, or 5 s if it never left.
+- **Nothing else is added.** An agent isn't told that it joined a channel or how to reply; that belongs in what you ask of it, or in its CLAUDE.md or AGENTS.md (§9).
+- **At most once:** `delivered` is saved just before the message is typed. A daemon killed between the two loses that delivery, never repeats it, and the post is still in the history.
+
+What happens to waiting posts, which are rows and not a queue in memory:
+
+| When | Waiting posts |
+|---|---|
+| The daemon restarts | An agent pane's are typed once its agent, resumed or started fresh (§6), is idle. A shell comes back without its agent (§6), so its are skipped as below |
+| An agent pane's agent exits or is stopped | They wait. **Restart agent** delivers them. **Open shell** makes it a shell pane, as below |
+| A hosted agent leaves its shell | Nothing is typed into the shell. The pane stays in its channels. When it next hosts an agent, `delivered` moves to the newest message first, so posts meant for one agent never reach another |
+| The member's pane is closed | Its membership goes, and what waited for it. Its own posts stay |
+| It leaves the channel | What waited for it from that channel goes |
+| The Workspace is archived | It can't be while a pane runs (§4), so only exited panes' posts wait, and they stay. Its channels keep their members and history, but refuse posts and resuming (`archived`) until it is brought back |
+| The channel or Workspace is deleted | They go with it |
+
+### The pause
+
+Two agents that answer each other would never stop, so a channel pauses itself:
+
+- Each agent post adds one to the channel's `agent_posts`. A post from the user sets it back to 0.
+- The **20th agent post in a row** is still delivered, and the channel is **paused** after it (`paused_after` is that post).
+- While paused, agents can still post. Those posts are stored and **held**: no member gets them.
+- **Resuming** sets the count to 0 and releases the held posts, in order. The user resumes it from the canvas or with `channel resume`. **A post from the user resumes it too**, and comes after the held ones.
+- The GUI raises one notification per pause (§11 Notifications), tagged `channel:<id>`: "#impl is paused" / "20 agent posts in a row · <workspace>". A click opens the Workspace on its Canvas side at the hub. As with panes, a Muted Workspace's channels notify nothing, nor does a pause while that side shows in a focused window.
+- The 20 is fixed; there is no setting.
+
+### API
+
+| Method and path | Purpose |
+|---|---|
+| `GET /v1/channels?workspace=` | every channel, or one Workspace's, by Workspace (oldest first), then name. A `Channel` is `{ id, workspace_id, name, members: [{ pane, name, role }], agent_posts, paused, held, last_post_at, created_at }`: members by when they joined, `held` how many posts wait for a resume |
+| `POST /v1/workspaces/{id}/channels` | make one: `{ name, members?: [{ pane, role? }] }`, all or nothing. `role` is `member` by default |
+| `GET /v1/channels/{id}`, `PATCH`, `DELETE` | read; rename (`{ name }`), later posts being typed under the new name; delete with its history |
+| `PUT /v1/channels/{id}/members/{pane}`, `DELETE` | join, or change role: `{ role }`. DELETE leaves: 204, `not_found` when it isn't in it |
+| `POST /v1/channels/{id}/messages` | post: `{ text, pane? }`, `pane` the posting agent's, absent for the user. Answers `{ message, held }`, `held` true while the channel was already paused |
+| `GET /v1/channels/{id}/messages?before=&limit=` | the newest `limit` messages (50 by default, 200 at most), older than the message `before` when given, oldest first. A `Message` is `{ id, channel_id, pane, author, text, created_at }` |
+| `POST /v1/channels/{id}/resume` | resume it; changes nothing when it isn't paused |
+| `PATCH /v1/panes/{id}` | `{ name }`: rename its agent. Every pane in a response carries `name` |
+
+- **Errors:** `name_taken` 409 (a channel's or an agent's name already used in the Workspace), `not_member` 409, `listen_only` 409, `archived` 409, `invalid_message` 400, and the existing `invalid_name` 400, `no_agent` 409, `not_found` 404 and `unknown_pane` 400 (a pane that isn't there or is in another Workspace).
+- **Event:** `changed` with entity `channel` and its id means `GET /v1/channels/{id}`, after it is made, renamed or deleted, a member joins, leaves or is renamed, a post, a pause or a resume. Deliveries send none. An older client skips it.
+- **`API_VERSION`:** one bump for the tables, names and routes, one for delivery and the pause. Until the second, posts are stored and nothing is typed. An older daemon answers the routes with its code-less 404.
+
+### CLI
+
+```
+agentdeck send <channel> <text> [--ws WS]
+agentdeck channel ls [--ws WS] | new <name> | rename <channel> <new-name> | rm <channel>
+agentdeck channel join <channel> [<pane>] [--listen] | leave <channel> [<pane>]
+agentdeck channel log <channel> [--limit N] | resume <channel>
+agentdeck agent rename <pane> <new-name>
+```
+
+- A `<channel>` is its name, with or without a `#`, or its id. A name belongs to a Workspace: `--ws`, else `$AGENTDECK_WORKSPACE`, so inside a Pane `agentdeck send impl "…"` is enough. With neither, a name is a usage error that asks for `--ws`; `channel ls` lists every Workspace's. These are the only commands that default from a Pane's environment (§10), since an agent's channels are its own Workspace's.
+- **Who posts:** the agent of `$AGENTDECK_PANE` when that pane runs or hosts one, else the user. So a post typed at a plain shell inside a Pane is the user's.
+- `send` prints `posted to #impl`, or `held: #impl is paused until the user resumes it`. Both exit 0: the post is stored.
+- `join` and `leave` take a pane's id, short or whole, or an agent's name in that Workspace, and default to `$AGENTDECK_PANE`. An agent can join and leave on its own.
+- `resume` run by an agent is refused (`agentdeck: only the user can resume a paused channel`).
+- `channel ls` prints `CHANNEL  WORKSPACE  MEMBERS`: the name, marked `(paused, N held)` while it is; the slug; the members' names, a listener's marked `(listening)`, or `-`.
+- `channel log` prints a post per line, oldest first: its local time, its author, its text.
+- `agent ls` gains a `NAME` column after `ID`, `-` for a shell that never ran an agent.
+- `--json` prints the API's own objects, as elsewhere.
+
+### Testing
+
+- **unit:** which posts wait for a member and when it is ready; how a message is put together and cut; the count and the pause; default names; names' and posts' checks.
+- **integration (daemon):** stub agents. Posts reach every other member in order, never the poster; none is typed while an agent is blocked or the user has unsent text; two stubs that answer each other stop at 20; held posts arrive after a resume; each row of the waiting posts table, a daemon restart included; the migration over a v1 database.
+- **integration (CLI):** `send` from a pane, from a listener, from outside, and to a paused channel.
+
+## 15. Canvas (v1.1)
+
+The canvas is a Workspace's **third side**: its agents as cards on a plane that pans and zooms, joined by its channels. It replaces nothing. Tabs, splits and the Pull requests side stay as §11 has them.
+
+### The side
+
+- The side switch (§11) reads **Canvas**, **Panes**, **Pull requests · N**. It stays in the top bar on every side; Penpot's older breadcrumb goes.
+- Each Workspace remembers its last side, as now (`last_side`: `canvas`). A new Workspace still opens on its Panes, and a pane alert's click still shows the Panes side.
+- `secondary-shift-m` shows the Canvas, and the Panes when it is already showing. `secondary-shift-p` shows the Pull requests, and the Panes when they are, as it does today. The tab and pane shortcuts do nothing on the Canvas.
+- On the Canvas the top bar counts the Workspace's agents that are working and blocked, each left out at 0, and holds a button that opens or closes the detail panel.
+- An archived Workspace has no sides (§11), so no canvas. Its saved places are kept.
+
+### What is on it
+
+- **A card per agent:** each agent pane, exited or not, and each shell pane while it hosts an agent. Plain shells stay in Panes.
+- **A hub per channel:** `#`, its name and how many members it has, listeners included.
+- **An edge per membership:** a curve between card and hub, with an arrowhead at both ends for a member and only at the card for a listener. A blocked agent's edges are `destructive`, a selected one's `foreground`. A shell that hosts no agent now has no card, so its membership draws no edge, though the hub still counts it.
+- **Empty:** with no agents and no channels, it says so and offers **New agent**.
+
+### Places
+
+- A node's place is its top-left corner in canvas units, one unit being a pixel at 100% zoom. An agent takes 600×392 units, the size of its live terminal, whatever is drawn there. A hub is centred on its place.
+- Its own migration, with the first canvas slice, adds:
+
+```sql
+CREATE TABLE canvas_nodes (          -- where the user, or the GUI for them, put a card or a hub
+  workspace_id TEXT NOT NULL REFERENCES workspaces ON DELETE CASCADE,
+  pane_id TEXT UNIQUE REFERENCES panes ON DELETE CASCADE,
+  channel_id TEXT UNIQUE REFERENCES channels ON DELETE CASCADE,
+  x REAL NOT NULL, y REAL NOT NULL,
+  CHECK ((pane_id IS NULL) <> (channel_id IS NULL))
+);
+```
+
+- `GET /v1/workspaces/{id}/canvas` answers `{ nodes: [{ pane | channel, x, y }] }`. `PATCH` takes the same shape and places the nodes it names, all or nothing, leaving the rest. `changed` with entity `canvas` and the Workspace's id follows. Both bump `API_VERSION`.
+- A node with no place gets the free spot nearest the middle of the view, which the GUI saves. A drag saves once, on release. A hosting shell's place stays with its pane, so its card comes back where it was.
+- **Tidy** lays every node out again: each channel's hub with its members around it, unconnected agents in rows below, blocks never overlapping. Its toast offers **Undo**, which puts the old places back.
+- How far each Workspace is panned and zoomed is GUI state (`gui.json`, §11), forgotten with the Workspace.
+
+### Moving around
+
+- The wheel or two fingers pan; `ctrl`-wheel or a pinch zooms about the pointer; dragging empty canvas pans. Zoom runs from 20% to 150%. The controls at the bottom right are −, the level, + and **Fit**, which shows every node; a canvas never seen before opens fitted, at 100% at most.
+- **Under 80% an agent is a card; from 80% it is its live terminal.** Cards and hubs draw at their normal size, so their text stays readable, and shrink only once they would be wider than their node's 600 units.
+- A **minimap** sits under the controls: every node, blocked agents in `destructive`, and the visible area, which can be dragged.
+- Tab moves through the cards and hubs, Enter does what a double-click does, Escape clears the selection.
+- **Idle cost:** a canvas where nothing changes draws nothing. Edges, dots and cards outside the view aren't drawn. Nothing on it is animated, and its times change by the minute.
+
+### Cards
+
+- A card shows the agent's state, name, CLI, last line, open PRs (left out at 0) and time: "blocked 2m" while blocked, else how long since it last printed, "now" under a minute. A blocked card has a `destructive` ring.
+- The daemon supplies what it doesn't yet have. A pane gains:
+  - `last_line`: the last non-blank row of its live screen that isn't the agent's own furniture (composer, borders, key hints, status line). A `[line]` table in the agent's rule file (§7) names those rows and, for `blocked`, the row holding the question. Tested with recorded output, as the states are.
+  - `active_at` and `state_at`: when it last printed, by the rule that decides `working` (§7), and when its state last changed.
+  - `branch` and `repository`: the branch its current folder has checked out, from the repo's `HEAD`, and the `owner/name` that folder's remote gives (§3, Suggestions). Null outside a repo, on a detached HEAD, or with no GitHub remote. Read with the current folder (§6), so an idle pane costs nothing.
+- `last_line` and `active_at` go to every client as `{"t":"activity","pane":"<id>","line":"…","at":"…"}`, at most once a second per pane, not as a `changed`, which would have every client reread the pane. None of these is stored: after a daemon restart they are null until the pane prints.
+- An agent's **open PRs** are the kept, open ones (§8) in its `repository` whose head is its `branch`.
+- A card's `…` and its context menu hold **Focus**, **Show in Panes**, **Rename agent**, **Copy pane id** and **Close pane**, which asks first as in Panes. Rename agent is also in the pane's `…` menu on the Panes side, and New agent has an optional Name.
+
+### Live terminals
+
+- From 80%, each agent on screen attaches (§5) and draws under its pane header, with the agent's name as title. One that leaves the view detaches after 5 s, so a pan back is free.
+- It never resizes the pane: it shows the pane's own grid at the zoomed text size, from the bottom left, cut off at the node's edge. So zooming doesn't make agents redraw, and the split view keeps its size.
+- A click gives it the keyboard, so a dialog can be answered in place. The wheel scrolls the terminal that has the keyboard and pans everywhere else.
+
+### Channels on the canvas
+
+- Each card has a port on its left and right edge. Dragging from one draws a dashed edge; dropping it on a hub joins as a member, or as a listener with Alt held, which the hub's tooltip says ("Join #review as member"). Dropping it on empty canvas opens **New channel** there, that agent its first member. Escape, or a drop on a card, cancels.
+- **+ Channel** opens the same form with nobody in it: a Name, "Agents post with agentdeck send <name>" and, when dragged from an agent, Member or Listener. A refused name shows under the field.
+- A hub's `…` menu holds **Rename channel** and **Delete channel**, which asks first, since its history goes.
+- A **paused** hub says so, with how many posts it holds and a **Resume** button.
+- **+ Agent** opens the New agent dialog (§11). The agent gets a tab as ever, and the Canvas stays up with its card selected.
+
+### Selecting and focusing
+
+- A click selects a card; Shift-click adds or removes one. With one selected, the **detail panel** (340px, right) shows its state, name, CLI, folder and branch; its channels, each with its role, member count and **Leave**, and a `+` that lists the others to join, the way in without a drag; and **Send to <name>**, which submits its text with `when: "idle"` (§4) and says "Typed in when <name> is idle".
+- **Focus** (a card's expand button, a double-click, or Enter) shows one to three selected agents' live terminals side by side in place of the canvas, blocked ones ringed, with **Back to canvas** in the top bar and, for one agent, its channels. These are full terminals, as on the Panes side: the focused one takes the keyboard and its size becomes the pane's (`primary`, §5). Going back to Panes gives it the split's size again.
+- Focus is a view, not a layout: the tabs don't change and nothing is remembered. With four or more selected it is disabled.
+- **Seen:** a pane counts as seen, for alerts and `done` (§7, §11), while its terminal shows in Focus, or has the keyboard on the canvas. A card alone doesn't count.
+
+### Testing
+
+- **unit:** the pan and zoom transform and its inverse, hit-testing, edges' ends, free spots, Tidy (no overlaps, the same result twice), which PRs are an agent's, last lines from recorded output; the view over a fake API: which panes get cards, join by drag and by panel, the paused hub, Focus with 1, 3 and 4 selected.
+- **integration:** the `canvas` route, the new pane fields and `activity`, with stub agents.
+- **By hand, each GUI slice:** captures beside Penpot, Dark then Light, and idle CPU with a still canvas of 10 agents.

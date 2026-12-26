@@ -52,12 +52,42 @@ _Avoid_: Silenced, snoozed, hidden
 A Repository that one of a Workspace's Panes works in and that the Workspace doesn't link, offered for linking. Nothing is stored except that you said Not now.
 _Avoid_: Detected repo, auto-link, match
 
+### Working together
+
+**Agent name**:
+What a Pane's agent is called in its Workspace, by you, the canvas and other agents. It stays with the Pane until you change it; the title an agent gives its terminal is something else.
+_Avoid_: Title, handle, alias
+
+**Channel**:
+A named place in one Workspace where its agents and you post. Each post is kept, and typed into every other member's Pane once that agent is ready.
+_Avoid_: Room, group, topic. The number a client attaches a terminal with is a terminal stream, not a Channel.
+
+**Member**:
+An agent's Pane that posts to a Channel and receives its posts. You are never a Member, though you can post to any Channel.
+_Avoid_: Participant, subscriber
+
+**Listener**:
+An agent's Pane that receives a Channel's posts but can't post.
+_Avoid_: Observer, read-only member
+
+**Paused**:
+A Channel that stopped itself after 20 agent posts in a row with none from you. It keeps new posts and delivers them once you resume it.
+_Avoid_: Muted, blocked, stopped
+
 ### Views
+
+**Canvas**:
+A Workspace's side that shows its agents as cards, joined by its Channels.
+_Avoid_: Board, graph, home view
+
+**Focus**:
+One to three agents' terminals shown in place of the Canvas, until you go back.
+_Avoid_: Zoom, full screen
 
 **Pull requests view**:
 The one place that lists all your Pull requests, each under its Repository.
 _Avoid_: Inbox, all PRs, PR list
 
 **A Workspace's Pull requests**:
-The Pull requests in the Repositories a Workspace links: the Workspace's other side, beside its Panes.
+The Pull requests in the Repositories a Workspace links: one of the Workspace's sides, beside its Canvas and its Panes.
 _Avoid_: PR tab, Tasks & PRs
