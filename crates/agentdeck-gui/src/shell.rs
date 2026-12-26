@@ -678,19 +678,16 @@ impl Shell {
         (self.workspace.clone()).filter(|view| view.read(cx).workspace() == workspace)
     }
 
-    /// Whether the user can see what `target` is about in the focused window: the pane in the
-    /// tab shown; the channel's workspace on its Canvas; for a PR, or several, the Pull
+    /// Whether the user can see what `target` is about in the focused window: the pane's
+    /// terminal; the channel's workspace on its Canvas; for a PR, or several, the Pull
     /// requests view.
     fn in_view(&self, target: notifications::Target, window: &Window, cx: &App) -> bool {
         if !window.is_window_active() {
             return false;
         }
         match target {
-            notifications::Target::Pane { pane, .. } => {
-                (self.workspace.as_ref()).is_some_and(|view| {
-                    (view.read(cx).shown().iter()).any(|shown| shown.read(cx).id() == pane)
-                })
-            }
+            notifications::Target::Pane { pane, .. } => (self.workspace.as_ref())
+                .is_some_and(|view| view.read(cx).shows_pane(pane, window, cx)),
             notifications::Target::Channel { workspace, .. } => (self.workspace.as_ref())
                 .is_some_and(|view| {
                     let view = view.read(cx);
@@ -2771,6 +2768,39 @@ mod tests {
                 assert_eq!(open.shown().len(), 1);
                 open.turn(9, AgentState::Blocked);
                 assert_eq!(open.shown().len(), 2);
+            }
+
+            #[gpui::test]
+            fn should_leave_out_an_agent_whose_terminal_on_the_canvas_has_the_keyboard(
+                cx: &mut TestAppContext,
+            ) {
+                let api = daemon();
+                let at = |pane: u32, x| agentdeck_client::types::CanvasNode {
+                    pane: Some(id(pane)),
+                    channel: None,
+                    x,
+                    y: 0.,
+                };
+                api.set_canvas(id(1), vec![at(7, 0.), at(9, 5000.)]);
+                // At full size, where agents are live terminals.
+                cx.update(|cx| {
+                    let camera = Some(crate::canvas::Camera::default());
+                    gui_state::update(cx, |state| state.set_camera(id(1), camera));
+                });
+                let mut open = Open::new(api, cx);
+                open.show_canvas(1);
+                open.turn(7, AgentState::Blocked);
+                assert_eq!(open.shown().len(), 1, "live, but not typed in");
+
+                let terminal = (open.cx.debug_bounds("terminal claude")).expect("its terminal");
+                open.cx
+                    .simulate_click(terminal.center(), gpui::Modifiers::none());
+                open.settle();
+                assert_eq!(open.notifier.open().len(), 0, "seen now");
+
+                open.turn(7, AgentState::Working);
+                open.turn(7, AgentState::Blocked);
+                assert_eq!(open.shown().len(), 1);
             }
 
             #[gpui::test]

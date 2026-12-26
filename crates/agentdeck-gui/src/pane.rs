@@ -32,9 +32,9 @@ use brrritscold_core_gpui::{
 use brrritscold_core_gpui_tokens::primitive::{opacity, space};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
-    Subscription, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
+    Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
+    Styled as _, Subscription, Window, div, px,
 };
 
 use crate::canvas::{agent_label, card_agent};
@@ -537,49 +537,60 @@ impl Render for PaneView {
             Setting::Tab => (s.radius_md, false),
             Setting::Focus => (s.radius_lg, self.pane.state == AgentState::Blocked),
         };
-        let header = self.header(cx).radius(radius);
-        // Penpot "Pane A": `background`, a `border` stroke inside, `radius-md`, clipped;
-        // Header / HeaderRule / Terminal, with the hosted agent exited strip and its own rule
-        // between the header's rule and the terminal while it shows.
-        div()
+        let ring = blocked.then_some(s.destructive);
+        let terminal = div()
+            .debug_selector(|| "pane terminal".into())
+            .size_full()
+            .child(terminal::cached(self.terminal.clone()));
+        framed(self.header(cx), strip, terminal, radius, ring, cx)
             .flex_1()
             .min_w_0()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .overflow_hidden()
             // Being closed: dimmed as a disabled control is (`opacity-50`).
             .when(self.closing, |pane| pane.opacity(opacity::O50))
-            .relative()
-            .rounded(radius)
-            .border_1()
-            .border_color(if blocked { s.destructive } else { s.border })
-            .bg(s.background)
-            .child(header)
-            .child(Separator::new())
-            .when_some(strip, |pane, strip| {
-                pane.child(strip).child(Separator::new())
-            })
-            .child(
-                div()
-                    .debug_selector(|| "pane terminal".into())
-                    .flex_1()
-                    .min_h_0()
-                    .child(terminal::cached(self.terminal.clone())),
-            )
-            // The ring's other pixel, over the terminal, so blocking never resizes it.
-            .when(blocked, |pane| {
-                pane.child(
-                    div()
-                        .debug_selector(|| "blocked ring".into())
-                        .absolute()
-                        .inset_0()
-                        .rounded(radius - px(1.))
-                        .border_1()
-                        .border_color(s.destructive),
-                )
-            })
     }
+}
+
+/// A pane's box, Penpot "Pane A": `background`, a `border` stroke inside, corners of `radius`,
+/// clipped; `header` / HeaderRule / `terminal`, with a `strip` and its own rule between the
+/// header's rule and the terminal while there is one. A `ring` is twice the stroke's width and
+/// takes its place.
+pub fn framed(
+    header: PaneHeader,
+    strip: Option<AnyElement>,
+    terminal: impl IntoElement,
+    radius: Pixels,
+    ring: Option<Hsla>,
+    cx: &App,
+) -> Div {
+    let s = cx.theme().semantic();
+    div()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .relative()
+        .rounded(radius)
+        .border_1()
+        .border_color(ring.unwrap_or(s.border))
+        .bg(s.background)
+        .child(header.radius(radius))
+        .child(Separator::new())
+        .when_some(strip, |pane, strip| {
+            pane.child(strip).child(Separator::new())
+        })
+        .child(div().flex_1().min_h_0().child(terminal))
+        // The ring's other pixel, over the terminal, so ringing it never resizes it.
+        .when_some(ring, |pane, ring| {
+            pane.child(
+                div()
+                    .debug_selector(|| "pane ring".into())
+                    .absolute()
+                    .inset_0()
+                    .rounded(radius - px(1.))
+                    .border_1()
+                    .border_color(ring),
+            )
+        })
 }
 
 #[cfg(test)]

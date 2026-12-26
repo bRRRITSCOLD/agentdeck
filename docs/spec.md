@@ -798,14 +798,14 @@ CREATE TABLE canvas_nodes (          -- where the user, or the GUI for them, put
 
 - `GET /v1/workspaces/{id}/canvas` answers `{ nodes: [{ pane | channel, x, y }] }`. `PATCH` takes the same shape and places the nodes it names, all or nothing, leaving the rest, and answers the whole canvas. `changed` with entity `canvas` and the Workspace's id follows. A pane or channel of another Workspace is 400 `unknown_pane` or `unknown_channel`; a node naming both or neither, or more than 1,000,000 units out, is 400 `invalid_node`. Both came with `API_VERSION` 36.
 - A node with no place gets the free spot nearest the middle of the view, which the GUI saves. A drag saves once, on release. A hosting shell's place stays with its pane, so its card comes back where it was.
-- **Tidy**, in the toolbar at the top left after **+ Agent** and **+ Channel**, lays every node out again: each channel's hub with its members around it, unconnected agents in rows below, blocks never overlapping. Its toast offers **Undo**, which puts the old places back.
+- **Tidy**, in the toolbar at the top left after **+ Agent** and **+ Channel**, lays every node out again: each channel's hub with its members beside it, unconnected agents in rows below, blocks never overlapping. An agent in several channels sits between their hubs. The result depends only on which agents and channels there are, not on where they were, so a second Tidy changes nothing. It saves every place at once and shows them all. Its toast, "Canvas tidied", offers **Undo**, which puts back the old places, but for what has closed since, and the old view. A refused Tidy goes back too, saying why.
 - How far each Workspace is panned and zoomed is GUI state (`gui.json`, §11), forgotten with the Workspace.
 
 ### Moving around
 
-- The wheel or two fingers pan; `ctrl`-wheel or a pinch zooms about the pointer; dragging empty canvas pans. Zoom runs from 20% to 150%. The controls at the bottom right are −, the level, + and **Fit**, which shows every node; a canvas never seen before opens fitted, at 100% at most.
+- The wheel or two fingers pan; `ctrl`-wheel or a pinch zooms about the pointer; dragging empty canvas pans. Zoom runs from 20% to 150%. The controls at the bottom right are −, the level, + and **Fit**, which shows every node, none of them under the controls or the minimap; a canvas never seen before opens fitted, at 100% at most.
 - **Under 80% an agent is a card; from 80% it is its live terminal.** Cards and hubs draw at their normal size, so their text stays readable, and shrink together only once a card would be wider than its node's 600 units.
-- A **minimap** sits under the controls: every node, blocked agents in `destructive`, and the visible area, which can be dragged.
+- A **minimap** sits under the controls: every node, blocked agents in `destructive`, and the visible area, which can be dragged. A press anywhere else on it looks there. An empty canvas has none.
 - Tab selects the next card or hub, bringing it into view, Shift-Tab the one before, Enter does what a double-click does, Escape clears the selection or gives up a drag.
 - The plane has a 2px `border` dot every 24 units, twice or four times as far apart when zoomed out, so dots are never less than 24px from each other.
 - **Idle cost:** a canvas where nothing changes draws nothing. Edges, dots and cards outside the view aren't drawn. Nothing on it is animated, and its times change by the minute.
@@ -825,9 +825,12 @@ CREATE TABLE canvas_nodes (          -- where the user, or the GUI for them, put
 
 ### Live terminals
 
-- From 80%, each agent on screen attaches (§5) and draws under its pane header, with the agent's name as title. One that leaves the view detaches after 5 s, so a pan back is free.
-- It never resizes the pane: it shows the pane's own grid at the zoomed text size, from the bottom left, cut off at the node's edge. So zooming doesn't make agents redraw, and the split view keeps its size.
-- A click gives it the keyboard, so a dialog can be answered in place. The wheel scrolls the terminal that has the keyboard and pans everywhere else.
+- From 80%, each agent on screen attaches (§5) and draws under its pane header, with the agent's name as title. The header is its normal size at every zoom, and the ports sit level with it. One that leaves the view, by a pan, a zoom out or another side showing, detaches after 5 s, so a pan back is free.
+- It never resizes the pane, nor makes itself `primary` (§5): it shows the pane's own grid at the zoomed text size, to the nearest half pixel, from the left, cut off at the node's edge. The last row in use sits at the bottom, so what is cut off is the oldest; rows that all fit start at the top. So zooming doesn't make agents redraw, and the split view keeps its size.
+- A click in it gives it the keyboard, so a dialog can be answered in place, and selects nothing. Every key is then its program's, Tab, Enter and Escape included; a click on the canvas takes the keyboard back, as does the terminal leaving the view.
+- Its header is what a card is: a click selects it, a drag moves it, a double-click opens it in Focus, and its `…` holds the card's menu. So does a right-click on the terminal, unless its program has asked for the mouse.
+- The wheel scrolls the terminal that has the keyboard and pans everywhere else; `ctrl`-wheel zooms over both.
+- An exited agent keeps its last screen and says so in its header. **Restart agent** and **Open shell** are in Focus and in Panes.
 
 ### Channels on the canvas
 
@@ -856,6 +859,6 @@ CREATE TABLE canvas_nodes (          -- where the user, or the GUI for them, put
 
 ### Testing
 
-- **unit:** the pan and zoom transform and its inverse, hit-testing, edges' ends, free spots, Tidy (no overlaps, the same result twice), which PRs are an agent's, last lines from recorded output; the view over a fake API: which panes get cards, join by drag and by panel, the paused hub, the channel panel (which posts read as held, a post, a refused one, older posts), Focus with 1, 3 and 4 selected.
-- **integration:** the `canvas` route, the new pane fields and `activity`, with stub agents.
+- **unit:** the pan and zoom transform and its inverse, hit-testing, edges' ends, free spots, Tidy (no overlaps, the same result twice), which PRs are an agent's, last lines from recorded output; the view over a fake API: which panes get cards, join by drag and by panel, the paused hub, the channel panel (which posts read as held, a post, a refused one, older posts), Focus with 1, 3 and 4 selected; live terminals: which attach and when they detach, that none sends a size, and who gets the keys, the wheel and a click.
+- **integration:** the `canvas` route, the new pane fields and `activity`, with stub agents; a second stream of a pane is told the size the first one gives it.
 - **By hand, each GUI slice:** captures beside Penpot, Dark then Light, and idle CPU with a still canvas of 10 agents.

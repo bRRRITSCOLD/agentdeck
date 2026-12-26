@@ -13,6 +13,8 @@
 //! Dragging from a card's port draws an edge: dropped on a hub, the agent joins that channel;
 //! dropped on empty canvas, New channel opens there (Penpot "Connect interaction").
 //!
+//! From 80% zoom each agent on screen is its live terminal, in its card's place ([`Live`]).
+//!
 //! With one node selected it has a detail panel ([`CanvasView::panel`]), an agent's or a
 //! channel's, which the Workspace's view draws beside it. One to three agents selected can be
 //! focused: the Workspace's view then shows their live terminals in the canvas's place.
@@ -25,6 +27,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use agentdeck_client::types::{CanvasNode, Channel, Pane, PullRequest};
+use agentdeck_client::ws;
 use agentdeck_core::ws::{Entity as Changed, ServerMessage};
 use agentdeck_core::{AgentState, ChannelId, ChannelRole, PaneId, WorkspaceId};
 use brrritscold_core_gpui::{
@@ -39,7 +42,7 @@ use gpui::{
     Div, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
     ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement as _, PinchEvent, Pixels, Point, Render, ScrollEvent, SharedString, Styled as _,
-    Subscription, Task, Window, anchored, canvas, deferred, div, point, px, relative,
+    Subscription, Task, Window, anchored, canvas, deferred, div, point, px, relative, size,
 };
 
 use super::agent_panel::AgentPanel;
@@ -49,18 +52,25 @@ use super::channel_panel::ChannelPanel;
 use super::edge::{Edge, PORT, Port, Stroke};
 use super::grid;
 use super::hub::{self, HubPill, Ring, join_hint, paused_note};
+use super::live::Live;
 use super::menu::{Closed, ContextMenu, Item, dropdown};
 use super::message_box::MessageBox;
+use super::minimap::{self, Map};
 use super::new_channel::{self, First, NewChannelForm};
 use super::panel::{ChannelChip, Listed, PanelEvent};
 use super::places::{Node, Place, Rect, around};
 use super::selection::Selection;
+use super::tidy::{Members, tidied};
 use crate::api::Api;
 use crate::connection::{Connection, DaemonEvent};
 use crate::gui_state;
 use crate::keymap::{self, ClearSelection, NextCard, OpenCard, PreviousCard};
 use crate::new_agent::NewAgent;
+use crate::notice::{Notice, NoticeAction};
+use crate::pane;
+use crate::pane_header::PaneHeader;
 use crate::rereads::Rereads;
+use crate::terminal;
 use crate::workspace::failed;
 
 /// How far the pointer moves with the button down before a press is a drag.
@@ -195,7 +205,39 @@ enum Gesture {
         /// What the agent would join as: a listener while Alt is held.
         role: ChannelRole,
     },
+    /// On the minimap: the part of the canvas in view follows the pointer.
+    Look {
+        /// The minimap as it was pressed: it stays so, or it would shrink under the pointer.
+        map: Map,
+        /// From the place under the pointer to the middle of the view, in the canvas's units.
+        grip: (f64, f64),
+    },
 }
+
+/// Why nodes are saved where they are.
+enum Moved {
+    /// New ones got a free place.
+    Found,
+    /// The user dragged this one.
+    Dragged(SharedString),
+    /// Tidy laid them all out; how it all was before.
+    Tidied(Before),
+    /// Undo put them back where Tidy found them.
+    Untidied,
+}
+
+/// A canvas before it was tidied.
+#[derive(Clone)]
+struct Before {
+    nodes: Vec<(Node, Place)>,
+    camera: Option<Camera>,
+}
+
+/// How high the toolbar and the zoom controls are.
+const BAR: Pixels = px(40.);
+
+/// What an Undo that fails says.
+const UNTIDY_FAILED: &str = "Couldn't put the canvas back";
 
 /// An edge dropped on empty canvas: where New channel puts the channel it makes.
 #[derive(Debug, Clone, Copy)]
@@ -267,6 +309,8 @@ pub struct CanvasView {
     panel: Option<Panel>,
     /// The box that writes to each node a panel has been on, with what is typed in it.
     messages: HashMap<Node, Entity<MessageBox>>,
+    /// The live terminals of the agents on screen, from 80% zoom.
+    live: Live,
     gesture: Option<Gesture>,
     /// A card's or a hub's context menu.
     menu: Option<(AnyView, Subscription)>,
@@ -286,11 +330,13 @@ pub struct CanvasView {
 impl EventEmitter<CanvasRequest> for CanvasView {}
 
 impl CanvasView {
-    /// `workspace`'s canvas, hidden, following `connection`'s messages.
+    /// `workspace`'s canvas, hidden, following `connection`'s messages and attaching over its
+    /// socket through `sender`.
     pub fn new(
         workspace: WorkspaceId,
         api: Arc<dyn Api>,
         connection: &Entity<Connection>,
+        sender: ws::Sender,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -323,6 +369,7 @@ impl CanvasView {
             panel_open: true,
             panel: None,
             messages: HashMap::new(),
+            live: Live::new(connection.clone(), sender),
             gesture: None,
             menu: None,
             making: None,
@@ -348,13 +395,28 @@ impl CanvasView {
         if shown {
             self.reread(window, cx);
             cx.notify();
+        } else {
+            self.sync_live(window, cx);
         }
+    }
+
+    /// Its live terminals.
+    pub(super) fn live_mut(&mut self) -> &mut Live {
+        &mut self.live
+    }
+
+    /// The pane whose live terminal here has the keyboard.
+    pub fn keyboard(&self, window: &Window, cx: &App) -> Option<PaneId> {
+        self.live.keyboard(window, cx).filter(|_| self.shown)
     }
 
     /// Takes a fresh read of the Workspace's panes.
     pub fn set_panes(&mut self, panes: Vec<Pane>, window: &mut Window, cx: &mut Context<Self>) {
         let has = |id: PaneId| (panes.iter()).any(|p| p.id == id && card::agent(p).is_some());
         self.forget(|node| matches!(node, Node::Agent(pane) if !has(pane)));
+        for pane in &panes {
+            self.live.follow(pane, cx);
+        }
         self.panes = Some(panes);
         self.changed(window, cx);
     }
@@ -385,7 +447,7 @@ impl CanvasView {
         let held = match self.gesture {
             Some(Gesture::Drag { node, .. }) => Some(node),
             Some(Gesture::Connect { pane, .. }) => Some(Node::Agent(pane)),
-            Some(Gesture::Pan { .. }) | None => None,
+            Some(Gesture::Pan { .. } | Gesture::Look { .. }) | None => None,
         };
         if held.is_some_and(gone) {
             self.gesture = None;
@@ -666,6 +728,7 @@ impl CanvasView {
         };
         let before = pane.clone();
         f(pane);
+        self.live.follow(pane, cx);
         if *pane != before && card::agent(pane).is_some() {
             self.sleep(window, cx);
             self.feed_panel(window, cx);
@@ -745,10 +808,54 @@ impl CanvasView {
             .filter_map(|node| Some(node.rect(self.place(node)?)))
     }
 
-    /// Where `pane`'s card draws, once it has a place.
-    fn card_frame(&self, pane: PaneId) -> Option<Frame> {
-        let place = self.place(Node::Agent(pane))?;
-        Some(Frame::card(place, self.camera?))
+    /// Where `pane`'s card or live terminal draws, once it has a place.
+    fn agent_frame(&self, pane: PaneId) -> Option<Frame> {
+        let (place, camera) = (self.place(Node::Agent(pane))?, self.camera?);
+        Some(match camera.live() {
+            true => Frame::live(place, camera),
+            false => Frame::card(place, camera),
+        })
+    }
+
+    /// The agents whose nodes are in view, the one dragged or selected last.
+    fn on_screen(&self) -> Vec<&Pane> {
+        let Some(camera) = self.camera else {
+            return Vec::new();
+        };
+        let shown = camera.visible(self.bounds.size);
+        let in_view = |pane: &&Pane| {
+            let place = self.place(Node::Agent(pane.id));
+            place.is_some_and(|place| Rect::agent(place).overlaps(shown))
+        };
+        let mut panes: Vec<&Pane> = self.agents().filter(in_view).collect();
+        panes.sort_by_key(|pane| self.selected.has(Node::Agent(pane.id)));
+        panes
+    }
+
+    /// Attaches the agents on screen while they are live terminals, and lets the others go. A
+    /// terminal that no longer shows gives the canvas the keyboard. Runs as it draws, so what
+    /// draws is what is attached.
+    fn sync_live(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let camera = self.camera.filter(|camera| self.shown && camera.live());
+        let shown: Vec<Pane> = match camera {
+            Some(_) => self.on_screen().into_iter().cloned().collect(),
+            None => Vec::new(),
+        };
+        let keyboard = self.live.keyboard(window, cx);
+        let zoom = camera.unwrap_or_default().zoom as f32;
+        self.live.show(&shown, zoom, window, cx);
+        if self.shown
+            && let Some(pane) = keyboard
+        {
+            let still = shown.iter().any(|shown| shown.id == pane);
+            // One attached afresh for a pane started again takes it over.
+            let to = (self.live.focus_handle(pane, cx))
+                .filter(|_| still)
+                .unwrap_or_else(|| self.focus.clone());
+            if !to.is_focused(window) {
+                cx.defer_in(window, move |_, window, cx| window.focus(&to, cx));
+            }
+        }
     }
 
     /// Where `channel`'s hub draws, once it has a place.
@@ -813,12 +920,10 @@ impl CanvasView {
             })
             .collect();
         if !new.is_empty() {
-            self.save(new, None, window, cx);
+            self.save(new, Moved::Found, window, cx);
         }
-        if self.camera.is_none()
-            && let Some(all) = around(self.rects())
-        {
-            self.look(Camera::fitting(all, self.bounds.size), cx);
+        if self.camera.is_none() {
+            self.fit(cx);
         }
         if let Some(node) = self.to_reveal
             && self.place(node).is_some()
@@ -828,13 +933,13 @@ impl CanvasView {
         }
     }
 
-    /// Saves where `nodes` are now; `dragged` names the one the user moved, if they did. A
-    /// refused drag goes back with a toast; a place found for a new node and refused is kept
-    /// unsaved, with no toast, since the user did nothing.
+    /// Saves where `nodes` are now, `moved` saying why. What the user did and was refused goes
+    /// back with a toast; a place found for a new node and refused is kept unsaved, with no
+    /// toast, since the user did nothing. Tidy toasts its Undo.
     fn save(
         &mut self,
         nodes: Vec<(Node, Place)>,
-        dragged: Option<SharedString>,
+        moved: Moved,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -844,15 +949,26 @@ impl CanvasView {
         cx.spawn_in(window, async move |this, cx| {
             let saved = saving.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                match saved {
-                    Ok(nodes) => this.places = Places::Read(places(&nodes)),
-                    Err(err) => match dragged {
-                        Some(name) => failed(format!("Couldn't move {name}"), &err, window, cx),
-                        None => {
-                            tracing::warn!("saving where new nodes are on the canvas: {err:#}");
-                            return;
+                match (saved, moved) {
+                    (Ok(nodes), moved) => {
+                        this.places = Places::Read(places(&nodes));
+                        if let Moved::Tidied(before) = moved {
+                            let undo = this.undo_tidy(before, cx);
+                            Notice::new("Canvas tidied").action(undo).show(window, cx);
                         }
-                    },
+                    }
+                    (Err(err), Moved::Found) => {
+                        tracing::warn!("saving where new nodes are on the canvas: {err:#}");
+                        return;
+                    }
+                    (Err(err), Moved::Dragged(name)) => {
+                        failed(format!("Couldn't move {name}"), &err, window, cx);
+                    }
+                    (Err(err), Moved::Tidied(before)) => {
+                        failed("Couldn't tidy the canvas", &err, window, cx);
+                        this.look_again(before.camera, cx);
+                    }
+                    (Err(err), Moved::Untidied) => failed(UNTIDY_FAILED, &err, window, cx),
                 }
                 // One moved again since keeps its newer place, whose own save is on its way.
                 for (node, place) in nodes {
@@ -864,6 +980,75 @@ impl CanvasView {
             });
         })
         .detach();
+    }
+
+    /// Lays every node out again and looks at them all, as Tidy does. A shell whose agent left
+    /// keeps a place after the rest, so its card comes back clear of the others.
+    fn tidy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Places::Read(read) = &self.places else {
+            return;
+        };
+        let mut agents: Vec<PaneId> = self.agents().map(|pane| pane.id).collect();
+        let left = (self.panes.iter().flatten())
+            .map(|pane| pane.id)
+            .filter(|pane| !agents.contains(pane) && read.contains_key(&Node::Agent(*pane)));
+        agents.extend(left.collect::<Vec<_>>());
+        let channels: Vec<Members> = (self.channels.iter())
+            .map(|channel| Members {
+                channel: channel.id,
+                panes: (channel.members.iter())
+                    .map(|member| member.pane)
+                    .filter(|pane| agents.contains(pane))
+                    .collect(),
+            })
+            .collect();
+        let nodes = tidied(&agents, &channels);
+        let before = Before {
+            nodes: (nodes.iter())
+                .filter_map(|(node, _)| Some((*node, self.place(*node)?)))
+                .collect(),
+            camera: self.camera,
+        };
+        if before.nodes != nodes {
+            self.save(nodes, Moved::Tidied(before), window, cx);
+        }
+        self.fit(cx);
+    }
+
+    /// The button that puts it all back as it was `before` it was tidied, even once another
+    /// Workspace shows.
+    fn undo_tidy(&self, before: Before, cx: &mut Context<Self>) -> NoticeAction {
+        let (workspace, api) = (self.workspace, self.api.clone());
+        let this = cx.weak_entity();
+        NoticeAction::new("Undo", move |window, cx| {
+            let undone = this.update(cx, |this, cx| {
+                // One closed or deleted since can't be placed.
+                let nodes = (before.nodes.iter().copied()).filter(|(node, _)| match *node {
+                    Node::Agent(pane) => this.pane(pane).is_some(),
+                    Node::Channel(channel) => this.channel(channel).is_some(),
+                });
+                let nodes = nodes.collect();
+                this.save(nodes, Moved::Untidied, window, cx);
+                this.look_again(before.camera, cx);
+            });
+            if undone.is_err() {
+                let saved = (before.nodes.iter()).map(|(node, place)| node.saved(*place));
+                let placing = api.place(workspace, saved.collect(), cx);
+                let placing = window.spawn(cx, async move |cx| {
+                    if let Err(err) = placing.await {
+                        let _ = cx.update(|window, cx| failed(UNTIDY_FAILED, &err, window, cx));
+                    }
+                });
+                placing.detach();
+            }
+        })
+    }
+
+    /// Looks at the canvas from `camera` again, if it was looked at from one.
+    fn look_again(&mut self, camera: Option<Camera>, cx: &mut Context<Self>) {
+        if let Some(camera) = camera {
+            self.look(camera, cx);
+        }
     }
 
     /// Looks at the canvas from `camera`, and remembers it once it rests.
@@ -900,8 +1085,14 @@ impl CanvasView {
 
     /// Looks at every node, as Fit does.
     pub fn fit(&mut self, cx: &mut Context<Self>) {
-        if let Some(all) = around(self.rects()) {
-            self.look(Camera::fitting(all, self.bounds.size), cx);
+        let nodes: Vec<Rect> = self.rects().collect();
+        // The minimap and the zoom controls over it.
+        let corner = size(
+            minimap::SIZE.width + space::S4,
+            space::S4 + minimap::SIZE.height + space::S2 + BAR,
+        );
+        if let Some(camera) = Camera::fitting(&nodes, self.bounds.size, corner) {
+            self.look(camera, cx);
         }
     }
 
@@ -1092,8 +1283,57 @@ impl CanvasView {
                 *role = joins_as(alt);
                 cx.notify();
             }
+            Some(Gesture::Look { map, grip }) => {
+                let (map, grip) = (*map, *grip);
+                self.look_on(map, grip, to, cx);
+            }
             _ => {}
         }
+    }
+
+    /// The minimap: every node and the part of the canvas in view; `None` with no nodes.
+    fn map(&self) -> Option<Map> {
+        match self.gesture {
+            Some(Gesture::Look { map, .. }) => Some(map),
+            _ => Map::of(self.rects(), self.camera?.visible(self.bounds.size)),
+        }
+    }
+
+    /// Where the minimap is in the window: the plane's bottom right corner.
+    fn map_origin(&self) -> Point<Pixels> {
+        let corner = self.bounds.bottom_right() - point(space::S4, space::S4);
+        corner - point(minimap::SIZE.width, minimap::SIZE.height)
+    }
+
+    /// The left button went down on the minimap: on what is in view it takes hold of that,
+    /// anywhere else it looks there first.
+    fn press_map(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        window.focus(&self.focus, cx);
+        let (Some(map), Some(camera)) = (self.map(), self.camera) else {
+            return;
+        };
+        let under = map.place(event.position - self.map_origin());
+        let shown = camera.visible(self.bounds.size);
+        let middle = shown.middle();
+        let grip = match shown.contains(under) {
+            true => (middle.x - under.x, middle.y - under.y),
+            false => (0., 0.),
+        };
+        self.gesture = Some(Gesture::Look { map, grip });
+        self.look_on(map, grip, event.position, cx);
+        cx.notify();
+    }
+
+    /// Looks at the place under `at`, in the window, on `map`, `grip` away from it.
+    fn look_on(&mut self, map: Map, (x, y): (f64, f64), at: Point<Pixels>, cx: &mut Context<Self>) {
+        let under = map.place(at - self.map_origin());
+        let middle = Place {
+            x: under.x + x,
+            y: under.y + y,
+        };
+        let view = self.bounds.size;
+        self.move_camera(|camera| camera.centred_on(middle, view), cx);
     }
 
     /// Alt went down or up: an edge being drawn joins as the other role.
@@ -1111,8 +1351,8 @@ impl CanvasView {
             Some(Gesture::Drag {
                 node, at: Some(at), ..
             }) => {
-                let name = self.name(node);
-                self.save(vec![(node, at)], name, window, cx);
+                let name = self.name(node).unwrap_or_default();
+                self.save(vec![(node, at)], Moved::Dragged(name), window, cx);
             }
             Some(Gesture::Pan { moved: false, .. }) => self.selected = Selection::Nothing,
             Some(Gesture::Connect {
@@ -1151,7 +1391,7 @@ impl CanvasView {
             return;
         }
         let on_card = (self.agents())
-            .filter_map(|pane| self.card_frame(pane.id))
+            .filter_map(|pane| self.agent_frame(pane.id))
             .any(|frame| frame.bounds.contains(&at));
         if !on_card {
             let place = self.camera.unwrap_or_default().to_canvas(at);
@@ -1236,7 +1476,7 @@ impl CanvasView {
     ) {
         let node = Node::Channel(channel.id);
         if let Some(Dropped { place, .. }) = dropped {
-            self.save(vec![(node, place)], None, window, cx);
+            self.save(vec![(node, place)], Moved::Found, window, cx);
         }
         if self.channel(channel.id).is_none() {
             self.channels.push(channel);
@@ -1332,20 +1572,15 @@ impl CanvasView {
             return;
         };
         let frame = match node {
-            Node::Agent(pane) => self.card_frame(pane),
+            Node::Agent(pane) => self.agent_frame(pane),
             Node::Channel(id) => {
                 (self.channel(id)).and_then(|channel| self.hub_frame(channel, window))
             }
         };
         let plane = Bounds::new(Point::default(), self.bounds.size);
         if !frame.is_some_and(|frame| frame.bounds.is_contained_within(&plane)) {
-            let (middle, shown) = (node.rect(place).middle(), camera.visible(self.bounds.size));
-            let camera = Camera {
-                x: middle.x - shown.w / 2.,
-                y: middle.y - shown.h / 2.,
-                ..camera
-            };
-            self.look(camera, cx);
+            let middle = node.rect(place).middle();
+            self.look(camera.centred_on(middle, self.bounds.size), cx);
         }
     }
 
@@ -1361,7 +1596,7 @@ impl CanvasView {
             for member in &channel.members {
                 let card = (self.agents())
                     .find(|pane| pane.id == member.pane)
-                    .and_then(|pane| Some((pane, self.card_frame(pane.id)?)));
+                    .and_then(|pane| Some((pane, self.agent_frame(pane.id)?)));
                 let Some((pane, card)) = card else {
                     continue;
                 };
@@ -1372,7 +1607,7 @@ impl CanvasView {
                     (_, true) => (s.foreground, EDGE_SELECTED),
                     (_, false) => (s.ring, EDGE),
                 };
-                let edge = Edge::between(card.bounds, card.scale, hub.bounds);
+                let edge = Edge::between(card.ports, card.scale, hub.bounds);
                 let stroke = Stroke {
                     color,
                     width: edge_width(width, card.scale),
@@ -1408,20 +1643,20 @@ impl CanvasView {
             ..
         }) = self.gesture
         {
-            let (card, to) = (self.card_frame(pane)?, self.on_plane(to));
+            let (card, to) = (self.agent_frame(pane)?, self.on_plane(to));
             let hub = self
                 .hub_at(to, window)
                 .and_then(|hub| self.hub_frame(hub, window));
             let edge = match hub {
-                Some(hub) => Edge::from_port(card.bounds, card.scale, port, hub.bounds),
-                None => Edge::loose(card.bounds, card.scale, port, to),
+                Some(hub) => Edge::from_port(card.ports, card.scale, port, hub.bounds),
+                None => Edge::loose(card.ports, card.scale, port, to),
             };
             return Some((edge, stroke(card, role)));
         }
         let making = self.making.as_ref()?;
         let Dropped { pane, port, .. } = making.dropped?;
-        let (card, (_, hub)) = (self.card_frame(pane)?, self.hub_to_make(window, cx)?);
-        let edge = Edge::from_port(card.bounds, card.scale, port, hub.bounds);
+        let (card, (_, hub)) = (self.agent_frame(pane)?, self.hub_to_make(window, cx)?);
+        let edge = Edge::from_port(card.ports, card.scale, port, hub.bounds);
         Some((edge, stroke(card, making.form.read(cx).first()?.role)))
     }
 
@@ -1487,21 +1722,16 @@ impl CanvasView {
         .inset_0()
     }
 
-    /// The cards that show, the one dragged or selected on top.
+    /// The cards, or the live terminals, that show, the one dragged or selected on top.
     fn cards(&self, now: DateTime<Utc>, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let Some(camera) = self.camera else {
-            return Vec::new();
-        };
-        let shown = camera.visible(self.bounds.size);
-        let mut panes: Vec<(&Pane, Place)> = (self.agents())
-            .filter_map(|pane| Some((pane, self.place(Node::Agent(pane.id))?)))
-            .filter(|(_, place)| Rect::agent(*place).overlaps(shown))
-            .collect();
-        panes.sort_by_key(|(pane, _)| self.selected.has(Node::Agent(pane.id)));
-        (panes.into_iter())
-            .filter_map(|(pane, place)| {
-                let card = Card::of(pane, &self.prs, now)?;
-                Some(self.card(card, Frame::card(place, camera), cx))
+        let live = self.camera.is_some_and(Camera::live);
+        (self.on_screen().into_iter())
+            .filter_map(|pane| {
+                let frame = self.agent_frame(pane.id)?;
+                match live {
+                    true => self.live_terminal(pane, frame, cx),
+                    false => Some(self.card(Card::of(pane, &self.prs, now)?, frame, cx)),
+                }
             })
             .collect()
     }
@@ -1532,7 +1762,7 @@ impl CanvasView {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let (id, name) = (channel.id, channel.name.clone());
-        let Frame { bounds, scale } = frame;
+        let Frame { bounds, scale, .. } = frame;
         let joining = match self.gesture {
             Some(Gesture::Connect {
                 pane,
@@ -1649,7 +1879,7 @@ impl CanvasView {
     /// The hub New channel would make where an edge was dropped, and the form over it.
     fn new_channel(&self, window: &Window, cx: &App) -> Option<(AnyElement, AnyElement)> {
         let making = self.making.as_ref()?;
-        let (name, Frame { bounds, scale }) = self.hub_to_make(window, cx)?;
+        let (name, Frame { bounds, scale, .. }) = self.hub_to_make(window, cx)?;
         let hub = div()
             .debug_selector(|| "hub to make".into())
             .absolute()
@@ -1669,17 +1899,7 @@ impl CanvasView {
     /// One card, with what pressing it does; tests find it as `card <name>`.
     fn card(&self, card: Card, frame: Frame, cx: &mut Context<Self>) -> AnyElement {
         let (pane, name) = (card.pane, card.name.clone());
-        let this = cx.weak_entity();
         let can_focus = self.focus_from(pane).is_some();
-        let menu = dropdown(&card_menu(can_focus), move |item, _, cx| {
-            let _ = this.update(cx, |this, cx| this.pick(pane, item, cx));
-        });
-        let button = |id: &'static str, icon: IconName| {
-            Button::new(id)
-                .variant(ButtonVariant::Ghost)
-                .size(ButtonSize::IconXs)
-                .icon(icon)
-        };
         // A press on a button isn't one on the card.
         let buttons = || {
             div()
@@ -1692,7 +1912,7 @@ impl CanvasView {
             buttons()
                 .debug_selector(|| "focus card".into())
                 .child(
-                    button("focus-card", IconName::Maximize2)
+                    icon_button("focus-card", IconName::Maximize2)
                         .disabled(!can_focus)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.pick(pane, CardItem::Focus, cx);
@@ -1701,18 +1921,76 @@ impl CanvasView {
                 .into_any_element(),
             buttons()
                 .debug_selector(|| "card menu".into())
-                .child(
-                    DropdownMenu::new("card-menu")
-                        .trigger(button("card-menu-trigger", IconName::Ellipsis))
-                        .content(menu),
-                )
+                .child(self.dropdown_menu(pane, cx))
                 .into_any_element(),
         ];
-        let selected = self.selected.has(Node::Agent(pane));
+        let card = AgentCard::new(card, frame.scale)
+            .selected(self.selected.has(Node::Agent(pane)))
+            .actions(actions);
+        self.agent_node("card", pane, name, frame, card, cx)
+    }
+
+    /// `pane`'s live terminal, in its card's place (Penpot "Canvas — zoomed in"): under its
+    /// header, which is pressed as a card is, and ringed as one. A press in the terminal is the
+    /// terminal's; tests find it all as `live <name>` and the terminal as `terminal <name>`.
+    fn live_terminal(
+        &self,
+        pane: &Pane,
+        frame: Frame,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let s = cx.theme().semantic();
+        let (id, name) = (pane.id, card::name(pane, card::agent(pane)?));
+        let view = self.live.terminal(id)?.clone();
+        let header = PaneHeader::new(name.clone())
+            .state(pane.state, pane.exit_code)
+            .in_shell(pane::in_shell(pane))
+            .menu(self.dropdown_menu(id, cx));
+        let ring = match (pane.state, self.selected.has(Node::Agent(id))) {
+            (AgentState::Blocked, _) => Some(s.destructive),
+            (_, true) => Some(s.ring),
+            (_, false) => None,
+        };
+        let selector = format!("terminal {name}");
+        let terminal = div()
+            .debug_selector(move || selector.clone())
+            .size_full()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(terminal::cached(view));
+        let framed = pane::framed(header, None, terminal, s.radius_lg, ring, cx)
+            .w(frame.bounds.size.width)
+            .h(frame.bounds.size.height);
+        Some(self.agent_node("live", id, name, frame, framed, cx))
+    }
+
+    /// The `…` of `pane`'s card or header, opening its menu.
+    fn dropdown_menu(&self, pane: PaneId, cx: &mut Context<Self>) -> DropdownMenu {
+        let this = cx.weak_entity();
+        let items = card_menu(self.focus_from(pane).is_some());
+        let menu = dropdown(&items, move |item, _, cx| {
+            let _ = this.update(cx, |this, cx| this.pick(pane, item, cx));
+        });
+        DropdownMenu::new("card-menu")
+            .trigger(icon_button("card-menu-trigger", IconName::Ellipsis))
+            .content(menu)
+    }
+
+    /// `drawn`, the card or the live terminal of `pane`'s agent, in `frame` with its ports, and
+    /// what pressing it does; tests find it as `<what> <name>`.
+    fn agent_node(
+        &self,
+        what: &'static str,
+        pane: PaneId,
+        name: SharedString,
+        frame: Frame,
+        drawn: impl IntoElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let can_focus = self.focus_from(pane).is_some();
         let ports = [Port::Left, Port::Right].map(|port| self.port(pane, &name, port, frame, cx));
         div()
-            .id(SharedString::from(format!("card-{pane}")))
-            .debug_selector(move || format!("card {name}"))
+            .id(SharedString::from(format!("{what}-{pane}")))
+            .debug_selector(move || format!("{what} {name}"))
             .absolute()
             .left(frame.bounds.left())
             .top(frame.bounds.top())
@@ -1735,11 +2013,7 @@ impl CanvasView {
                     this.open_menu(node, &menu, pick, at, window, cx);
                 }),
             )
-            .child(
-                AgentCard::new(card, frame.scale)
-                    .selected(selected)
-                    .actions(actions),
-            )
+            .child(drawn)
             .children(ports)
             .into_any_element()
     }
@@ -1766,7 +2040,7 @@ impl CanvasView {
             _ => None,
         };
         let lit = from == Some((pane, port));
-        let at = port.middle(card.bounds) - card.bounds.origin;
+        let at = port.middle(card.ports) - card.bounds.origin;
         let (selector, group) = (format!("port {side} {name}"), format!("port-{side}-{pane}"));
         div()
             .id(SharedString::from(group.clone()))
@@ -1799,16 +2073,11 @@ impl CanvasView {
             )
     }
 
-    /// Penpot `CanvasToolbar` and `ZoomControls`: `card`, a `border` stroke inside, `radius-md`,
-    /// `shadow.sm`, 40px high with `space.1` around its buttons.
-    fn bar(&self, cx: &App) -> Div {
+    /// What lies over the canvas: `card`, a `border` stroke inside, `radius-md`, `shadow.sm`.
+    fn over(&self, cx: &App) -> Div {
         let s = cx.theme().semantic();
         div()
             .absolute()
-            .flex()
-            .items_center()
-            // The stroke takes a pixel of the padding.
-            .p(space::S1 - px(1.))
             .rounded(s.radius_md)
             .border_1()
             .border_color(s.border)
@@ -1817,8 +2086,73 @@ impl CanvasView {
             .occlude()
     }
 
+    /// Penpot `CanvasToolbar` and `ZoomControls`: 40px high with `space.1` around its buttons.
+    fn bar(&self, cx: &App) -> Div {
+        self.over(cx)
+            .h(BAR)
+            .flex()
+            .items_center()
+            // The stroke takes a pixel of the padding.
+            .p(space::S1 - px(1.))
+    }
+
+    /// The rule between a bar's groups of buttons.
+    fn bar_rule() -> Div {
+        div()
+            .h(space::S4)
+            .flex()
+            .child(Separator::new().orientation(SeparatorOrientation::Vertical))
+    }
+
+    /// Penpot `Minimap`: every node, a blocked agent in `destructive`, and the part of the
+    /// canvas in view, which can be dragged. Tests find that as `minimap view` and a node as
+    /// `minimap <name>`.
+    fn minimap(&self, map: Map, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let s = cx.theme().semantic();
+        // The stroke takes a pixel at the left and the top.
+        let part = |part: Rect| {
+            let Bounds { origin, size } = map.bounds(part);
+            div()
+                .absolute()
+                .left(origin.x - px(1.))
+                .top(origin.y - px(1.))
+                .w(size.width)
+                .h(size.height)
+        };
+        let nodes: Vec<Div> = (self.nodes())
+            .filter_map(|node| {
+                let (rect, name) = (node.rect(self.place(node)?), self.name(node)?);
+                let (color, radius) = match node {
+                    Node::Agent(pane) => match self.pane(pane)?.state {
+                        AgentState::Blocked => (s.destructive, s.radius_xs),
+                        _ => (s.ring, s.radius_xs),
+                    },
+                    Node::Channel(_) => (s.muted_foreground, s.radius_sm),
+                };
+                let node = part(rect).rounded(radius).bg(color);
+                Some(node.debug_selector(move || format!("minimap {name}")))
+            })
+            .collect();
+        let shown = self.camera.unwrap_or_default().visible(self.bounds.size);
+        let view = part(shown)
+            .debug_selector(|| "minimap view".into())
+            .rounded(s.radius_sm)
+            .border_1()
+            .border_color(s.foreground);
+        self.over(cx)
+            .debug_selector(|| "minimap".into())
+            .bottom(space::S4)
+            .right(space::S4)
+            .w(minimap::SIZE.width)
+            .h(minimap::SIZE.height)
+            .overflow_hidden()
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::press_map))
+            .children(nodes)
+            .child(view)
+    }
+
     /// The toolbar, at the top left: + Agent and + Channel, with New channel under it while it
-    /// is open from there.
+    /// is open from there, then Tidy.
     fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let button = |id: &'static str, label: &'static str| {
             Button::new(id)
@@ -1855,10 +2189,17 @@ impl CanvasView {
                     ))
                     .children(form),
             )
+            .child(Self::bar_rule())
+            .child(
+                div().debug_selector(|| "canvas tidy".into()).child(
+                    button("canvas-tidy", "Tidy")
+                        .on_click(cx.listener(|this, _, window, cx| this.tidy(window, cx))),
+                ),
+            )
     }
 
-    /// The zoom controls, at the bottom right: −, the level, + and Fit.
-    fn zoom_controls(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// The zoom controls, at the bottom right, `above` that much there: −, the level, + and Fit.
+    fn zoom_controls(&self, above: Pixels, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let camera = self.camera.unwrap_or_default();
         let s = cx.theme().semantic();
         let button = |id: &'static str, icon: IconName| {
@@ -1868,7 +2209,7 @@ impl CanvasView {
                 .icon(icon)
         };
         self.bar(cx)
-            .bottom(space::S4)
+            .bottom(space::S4 + above)
             .right(space::S4)
             .gap(space::S0_5)
             .child(div().debug_selector(|| "zoom out".into()).child(
@@ -1892,12 +2233,7 @@ impl CanvasView {
                     cx.listener(move |this, _, _, cx| this.zoom_to(camera.step_in(), cx)),
                 ),
             ))
-            .child(
-                div()
-                    .h(space::S4)
-                    .flex()
-                    .child(Separator::new().orientation(SeparatorOrientation::Vertical)),
-            )
+            .child(Self::bar_rule())
             .child(
                 div().debug_selector(|| "zoom fit".into()).child(
                     button("zoom-fit", IconName::Scan)
@@ -1951,6 +2287,14 @@ impl CanvasView {
     }
 }
 
+/// A ghost icon-xs button in a card's header or a live terminal's.
+fn icon_button(id: &'static str, icon: IconName) -> Button {
+    Button::new(id)
+        .variant(ButtonVariant::Ghost)
+        .size(ButtonSize::IconXs)
+        .icon(icon)
+}
+
 /// What an agent dragged to a channel joins it as: a listener with `alt` held.
 fn joins_as(alt: bool) -> ChannelRole {
     match alt {
@@ -2001,6 +2345,7 @@ impl Focusable for CanvasView {
 
 impl Render for CanvasView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_live(window, cx);
         let s = cx.theme().semantic();
         let empty = self.panes.is_some() && self.nodes().next().is_none();
         let failure = match &self.places {
@@ -2008,9 +2353,11 @@ impl Render for CanvasView {
             Places::Reading | Places::Read(_) => None,
         };
         let cursor = match self.gesture {
-            Some(Gesture::Pan { moved: true, .. } | Gesture::Drag { at: Some(_), .. }) => {
-                Some(CursorStyle::ClosedHand)
-            }
+            Some(
+                Gesture::Pan { moved: true, .. }
+                | Gesture::Drag { at: Some(_), .. }
+                | Gesture::Look { .. },
+            ) => Some(CursorStyle::ClosedHand),
             Some(Gesture::Connect { .. }) => Some(CursorStyle::Crosshair),
             _ => None,
         };
@@ -2060,6 +2407,8 @@ impl Render for CanvasView {
             .children(drawn_edge)
             .children(hubs)
             .children(hub_to_make);
+        let map = self.map();
+        let above = map.map_or(px(0.), |_| minimap::SIZE.height + space::S2);
         // The bars are beside the plane, not in it, so Tab and Enter are a focused button's.
         div()
             .relative()
@@ -2076,7 +2425,8 @@ impl Render for CanvasView {
                 None => view,
             })
             .child(self.toolbar(cx))
-            .child(self.zoom_controls(cx))
+            .child(self.zoom_controls(above, cx))
+            .children(map.map(|map| self.minimap(map, cx)))
             .children(self.menu.as_ref().map(|(menu, _)| menu.clone()))
             .children(form)
     }
@@ -2089,15 +2439,16 @@ pub(super) mod tests {
     use std::rc::Rc;
 
     use agentdeck_client::types::ChannelMember;
-    use agentdeck_client::ws::{Event, Remote};
+    use agentdeck_client::ws::{Event, Outgoing, Remote};
+    use agentdeck_core::ws::{ClientMessage, StreamId};
     use agentdeck_core::{Agent, PaneKind};
     use brrritscold_core_gpui::Root;
     use gpui::{Modifiers, ScrollDelta, TestAppContext, TouchPhase, VisualTestContext, size};
 
     use super::*;
     use crate::api::fake::FakeApi;
-    use crate::connection::Connector;
     use crate::connection::fake::FakeConnector;
+    use crate::connection::{Connector, Status};
     use crate::notice;
     use crate::overview::Snapshot;
     use crate::overview::fixtures::{self, id};
@@ -2127,6 +2478,15 @@ pub(super) mod tests {
         _requests: Subscription,
     }
 
+    /// What became of a pane's stream.
+    #[derive(Debug, PartialEq)]
+    enum Attached {
+        /// It was asked for.
+        To(PaneId, StreamId),
+        /// It was ended.
+        No(StreamId),
+    }
+
     /// An agent called `name` in pane `n`.
     pub fn agent(n: u32, name: &str) -> Pane {
         Pane {
@@ -2146,18 +2506,40 @@ pub(super) mod tests {
         }
     }
 
+    /// The canvas's origin at the view's top left corner, at 50%: its agents are cards.
+    const CARDS: Camera = Camera {
+        x: 0.,
+        y: 0.,
+        zoom: 0.5,
+    };
+
+    /// The same at 100%: they are live terminals.
+    const FULL: Camera = Camera {
+        x: 0.,
+        y: 0.,
+        zoom: 1.,
+    };
+
     /// The canvas of workspace 1 showing `panes`, whose nodes are `nodes`, in a 1200×800
-    /// window it fills, looked at from its origin at full size.
+    /// window it fills, looked at from its origin at 50%.
     fn open(
+        panes: Vec<Pane>,
+        nodes: Vec<CanvasNode>,
+        cx: &mut TestAppContext,
+    ) -> (Harness, &mut VisualTestContext) {
+        open_at(CARDS, panes, nodes, cx)
+    }
+
+    /// [`open`], looked at from `camera`.
+    fn open_at(
+        camera: Camera,
         panes: Vec<Pane>,
         nodes: Vec<CanvasNode>,
         cx: &mut TestAppContext,
     ) -> (Harness, &mut VisualTestContext) {
         cx.update(|cx| {
             brrritscold_core_gpui::init(cx);
-            gui_state::update(cx, |state| {
-                state.set_camera(id(WORKSPACE), Some(Camera::default()));
-            });
+            gui_state::update(cx, |state| state.set_camera(id(WORKSPACE), Some(camera)));
         });
         open_as_left(panes, nodes, cx)
     }
@@ -2178,9 +2560,14 @@ pub(super) mod tests {
         let connection = cx.update(|cx| cx.new(|cx| Connection::new(connector, cx)));
         cx.run_until_parked();
         let mut view = None;
+        let sender = match connection.read_with(cx, |c, _| c.status().clone()) {
+            Status::Connected(session) => session.sender,
+            _ => panic!("the fake connects"),
+        };
         let window = cx.add_window(|window, cx| {
-            let canvas =
-                cx.new(|cx| CanvasView::new(id(WORKSPACE), api.clone(), &connection, window, cx));
+            let canvas = cx.new(|cx| {
+                CanvasView::new(id(WORKSPACE), api.clone(), &connection, sender, window, cx)
+            });
             view = Some(canvas.clone());
             let beside = cx.new(|_| Beside(canvas));
             Root::new(beside, window, cx)
@@ -2249,6 +2636,56 @@ pub(super) mod tests {
             self.read(cx, |canvas| canvas.camera).expect("a camera")
         }
 
+        /// What it sent over the socket since this was last asked.
+        fn sent(&mut self) -> Vec<Outgoing> {
+            std::iter::from_fn(|| self.remote.sent.try_recv().ok()).collect()
+        }
+
+        /// The panes attached and the streams detached since it was last asked, in order.
+        fn attached(&mut self) -> Vec<Attached> {
+            (self.sent().into_iter())
+                .filter_map(|sent| match sent {
+                    Outgoing::Message(ClientMessage::Attach { pane, channel }) => {
+                        Some(Attached::To(pane, channel))
+                    }
+                    Outgoing::Message(ClientMessage::Detach { channel }) => {
+                        Some(Attached::No(channel))
+                    }
+                    _ => None,
+                })
+                .collect()
+        }
+
+        /// Plays the daemon's side of the attach on `stream`: a 200×60 pane holding `screen`.
+        fn answer(&self, stream: StreamId, screen: &str, cx: &mut VisualTestContext) {
+            let attached = ServerMessage::Attached {
+                channel: stream,
+                pane: id(1),
+                cols: 200,
+                rows: 60,
+                title: "claude".into(),
+                state: AgentState::Idle,
+            };
+            for event in [
+                Event::Message(attached),
+                Event::Output(stream, screen.as_bytes().to_vec()),
+            ] {
+                (self.remote.events.try_send(event)).unwrap();
+            }
+            settle(cx);
+        }
+
+        /// The pane whose live terminal has the keyboard.
+        fn keyboard(&self, cx: &mut VisualTestContext) -> Option<PaneId> {
+            cx.update(|window, cx| self.view.read(cx).keyboard(window, cx))
+        }
+
+        /// The titles of the toasts shown.
+        fn toasts(&self, cx: &mut VisualTestContext) -> Vec<SharedString> {
+            let shown = cx.update(|_, cx| notice::shown(cx));
+            shown.into_iter().map(|notice| notice.title).collect()
+        }
+
         pub fn requests(&self) -> Vec<CanvasRequest> {
             self.requests.borrow().clone()
         }
@@ -2305,7 +2742,18 @@ pub(super) mod tests {
         nodes: Vec<CanvasNode>,
         cx: &mut TestAppContext,
     ) -> (Harness, &mut VisualTestContext) {
-        let (harness, cx) = open(panes, nodes, cx);
+        open_with_at(CARDS, panes, channels, nodes, cx)
+    }
+
+    /// [`open_with`], looked at from `camera`.
+    fn open_with_at(
+        camera: Camera,
+        panes: Vec<Pane>,
+        channels: Vec<Channel>,
+        nodes: Vec<CanvasNode>,
+        cx: &mut TestAppContext,
+    ) -> (Harness, &mut VisualTestContext) {
+        let (harness, cx) = open_at(camera, panes, nodes, cx);
         harness.api.set(Snapshot {
             channels,
             ..Snapshot::default()
@@ -2399,9 +2847,9 @@ pub(super) mod tests {
             let card = cx.debug_bounds("card impl").expect("the card");
 
             assert_eq!(card.size.width, px(256.));
-            // The node is 600×392 from (100, 60).
-            assert!((card.center().x - px(400.)).abs() <= px(1.), "{card:?}");
-            assert!((card.center().y - px(256.)).abs() <= px(1.), "{card:?}");
+            // The node shows 300×196 from (50, 30).
+            assert!((card.center().x - px(200.)).abs() <= px(1.), "{card:?}");
+            assert!((card.center().y - px(128.)).abs() <= px(1.), "{card:?}");
         }
 
         #[gpui::test]
@@ -2409,7 +2857,8 @@ pub(super) mod tests {
             let (harness, cx) = open(vec![agent(1, "impl")], vec![node(1, 5000., 0.)], cx);
 
             assert!(cx.debug_bounds("card impl").is_none());
-            harness.act(|canvas, _, cx| canvas.fit(cx), cx);
+            let there = Camera { x: 4800., ..CARDS };
+            harness.act(|canvas, _, cx| canvas.look(there, cx), cx);
             assert!(cx.debug_bounds("card impl").is_some());
         }
 
@@ -2464,6 +2913,479 @@ pub(super) mod tests {
             harness.act(|canvas, window, cx| canvas.set_shown(false, window, cx), cx);
 
             assert!(harness.read(cx, |canvas| canvas.tick.is_none()));
+        }
+    }
+
+    mod live {
+        use super::*;
+        use crate::canvas::live::DETACH_AFTER;
+
+        const SECOND: Duration = Duration::from_secs(1);
+
+        /// `impl` at the top left, attached on stream 1 with 100 lines and a prompt, and `far`
+        /// out of view, at 100%.
+        fn one(cx: &mut TestAppContext) -> (Harness, &mut VisualTestContext) {
+            let panes = vec![agent(1, "impl"), agent(2, "far")];
+            let nodes = vec![node(1, 100., 60.), node(2, 5000., 0.)];
+            let (mut harness, cx) = open_at(FULL, panes, nodes, cx);
+            assert_eq!(harness.attached(), [Attached::To(id(1), 1)]);
+            let lines: String = (0..100).map(|n| format!("{n}\r\n")).collect();
+            harness.answer(1, &format!("{lines}> "), cx);
+            (harness, cx)
+        }
+
+        fn pan(harness: &Harness, x: f64, cx: &mut VisualTestContext) {
+            harness.act(|canvas, _, cx| canvas.look(Camera { x, ..FULL }, cx), cx);
+        }
+
+        fn pass(time: Duration, cx: &mut VisualTestContext) {
+            cx.executor().advance_clock(time);
+            settle(cx);
+        }
+
+        /// Turns the wheel three lines up over `impl`'s terminal.
+        fn wheel(modifiers: Modifiers, cx: &mut VisualTestContext) {
+            let position = middle("terminal impl", cx);
+            cx.simulate_event(ScrollEvent {
+                position,
+                delta: ScrollDelta::Lines(point(0., 3.)),
+                modifiers,
+                ..Default::default()
+            });
+            settle(cx);
+        }
+
+        fn typed(sent: Vec<Outgoing>) -> String {
+            let input = sent.into_iter().filter_map(|sent| match sent {
+                Outgoing::Input(1, bytes) => Some(String::from_utf8(bytes).unwrap()),
+                _ => None,
+            });
+            input.collect()
+        }
+
+        #[gpui::test]
+        fn should_take_the_cards_place_from_80_percent(cx: &mut TestAppContext) {
+            let nodes = vec![node(1, 100., 60.)];
+            let (mut harness, cx) = open(vec![agent(1, "impl")], nodes, cx);
+            let zoom = |zoom| Camera { zoom, ..FULL };
+
+            harness.act(|canvas, _, cx| canvas.look(zoom(0.79), cx), cx);
+            assert!(cx.debug_bounds("card impl").is_some());
+            assert_eq!(harness.attached(), []);
+            harness.act(|canvas, _, cx| canvas.look(zoom(0.8), cx), cx);
+
+            assert!(cx.debug_bounds("card impl").is_none());
+            let live = cx.debug_bounds("live impl").expect("the terminal");
+            assert_eq!(live.origin, point(px(80.), px(48.)));
+            assert_eq!(live.size.width, px(480.));
+            assert!((live.size.height - px(313.6)).abs() < px(0.5), "{live:?}");
+            assert_eq!(harness.attached(), [Attached::To(id(1), 1)]);
+        }
+
+        #[gpui::test]
+        fn should_attach_only_what_is_on_screen(cx: &mut TestAppContext) {
+            let (mut harness, cx) = one(cx);
+            assert!(cx.debug_bounds("live far").is_none());
+
+            pan(&harness, 4500., cx);
+
+            assert!(cx.debug_bounds("live far").is_some());
+            assert_eq!(harness.attached(), [Attached::To(id(2), 2)]);
+        }
+
+        #[gpui::test]
+        fn should_detach_once_out_of_view_for_a_while(cx: &mut TestAppContext) {
+            let (mut harness, cx) = one(cx);
+
+            pan(&harness, 2000., cx);
+            pass(DETACH_AFTER - SECOND, cx);
+            pan(&harness, 0., cx);
+            pass(DETACH_AFTER, cx);
+            assert_eq!(harness.attached(), [], "a pan back is free");
+
+            // Zoomed out it is a card again, which needs none.
+            harness.act(|canvas, _, cx| canvas.look(CARDS, cx), cx);
+            pass(DETACH_AFTER - SECOND, cx);
+            assert_eq!(harness.attached(), []);
+            pass(SECOND, cx);
+            assert_eq!(harness.attached(), [Attached::No(1)]);
+        }
+
+        #[gpui::test]
+        fn should_detach_once_another_side_shows_for_a_while(cx: &mut TestAppContext) {
+            let (mut harness, cx) = one(cx);
+
+            harness.act(|canvas, window, cx| canvas.set_shown(false, window, cx), cx);
+            assert_eq!(harness.attached(), []);
+            pass(DETACH_AFTER, cx);
+
+            assert_eq!(harness.attached(), [Attached::No(1)]);
+        }
+
+        #[gpui::test]
+        fn should_never_resize_its_pane(cx: &mut TestAppContext) {
+            let (mut harness, cx) = one(cx);
+
+            for zoom in [0.8, 1.2, 1.5] {
+                harness.act(|canvas, _, cx| canvas.look(Camera { zoom, ..FULL }, cx), cx);
+            }
+            click("terminal impl", cx);
+            cx.deactivate_window();
+            cx.update(|window, _| window.activate_window());
+            settle(cx);
+
+            assert_eq!(harness.sent(), []);
+        }
+
+        #[gpui::test]
+        fn should_take_the_keyboard_on_a_click_and_every_key_with_it(cx: &mut TestAppContext) {
+            let (mut harness, cx) = one(cx);
+            assert_eq!(harness.keyboard(cx), None);
+
+            click("terminal impl", cx);
+
+            assert_eq!(harness.keyboard(cx), Some(id(1)));
+            assert_eq!(harness.selected(cx), None, "its header selects it");
+            cx.simulate_keystrokes("tab enter escape");
+            settle(cx);
+            assert_eq!(typed(harness.sent()), "\t\r\x1b");
+            assert_eq!(harness.requests(), []);
+            cx.simulate_click(point(px(900.), px(600.)), Modifiers::none());
+            settle(cx);
+            assert_eq!(harness.keyboard(cx), None, "the canvas has it back");
+        }
+
+        #[gpui::test]
+        fn should_leave_the_wheel_to_the_canvas_without_the_keyboard(cx: &mut TestAppContext) {
+            let (mut harness, cx) = one(cx);
+            let top = |harness: &Harness, cx: &mut VisualTestContext| {
+                harness.view.read_with(cx, |canvas, cx| {
+                    let terminal = canvas.live.terminal(id(1)).expect("attached");
+                    terminal.read(cx).text().expect("live").remove(0)
+                })
+            };
+            let bottom = top(&harness, cx);
+
+            wheel(Modifiers::none(), cx);
+            assert_eq!(harness.camera(cx).y, -120.);
+            assert_eq!(top(&harness, cx), bottom);
+
+            click("terminal impl", cx);
+            wheel(Modifiers::none(), cx);
+            assert_eq!(harness.camera(cx).y, -120., "it scrolls the terminal");
+            assert_ne!(top(&harness, cx), bottom);
+
+            let ctrl = cx.update(|_, cx| Modifiers::secondary_key(cx));
+            wheel(ctrl, cx);
+            assert!(harness.camera(cx).zoom > 1., "ctrl still zooms");
+            assert_eq!(typed(harness.sent()), "");
+        }
+
+        #[gpui::test]
+        fn should_give_the_canvas_the_keyboard_once_out_of_view(cx: &mut TestAppContext) {
+            let (harness, cx) = one(cx);
+            click("terminal impl", cx);
+
+            pan(&harness, 2000., cx);
+
+            assert_eq!(harness.keyboard(cx), None);
+            // The canvas steps to its first node.
+            cx.simulate_keystrokes("tab");
+            settle(cx);
+            assert_eq!(harness.selected(cx), Some(Node::Agent(id(1))));
+        }
+
+        #[gpui::test]
+        fn should_be_pressed_by_its_header_as_a_card_is(cx: &mut TestAppContext) {
+            let (harness, cx) = one(cx);
+            let header = point(px(400.), px(60. + 18.));
+
+            drag(header, point(px(50.), px(20.)), cx);
+
+            assert_eq!(harness.placed(), [(Node::Agent(id(1)), 150., 80.)]);
+            assert_eq!(harness.selected(cx), Some(Node::Agent(id(1))));
+            assert!(cx.debug_bounds("pane ring").is_some());
+            double_click("pane menu", cx);
+            assert_eq!(harness.requests(), [], "its buttons aren't the header");
+        }
+
+        #[gpui::test]
+        fn should_open_its_menu_from_its_header_unselected(cx: &mut TestAppContext) {
+            let (harness, cx) = one(cx);
+
+            click("pane menu", cx);
+            assert_eq!(harness.selected(cx), None);
+            let menu = cx.debug_bounds("dropdown-menu-content").expect("it opens");
+            // The first item, Focus.
+            let at = point(menu.center().x, menu.top() + px(20.));
+            cx.simulate_click(at, Modifiers::none());
+            settle(cx);
+
+            assert_eq!(harness.requests(), [CanvasRequest::Focus(vec![id(1)])]);
+        }
+
+        #[gpui::test]
+        fn should_open_in_focus_on_a_double_click_on_its_header(cx: &mut TestAppContext) {
+            let (harness, cx) = one(cx);
+            let at = point(px(400.), px(60. + 18.));
+
+            for click_count in [1, 2] {
+                cx.simulate_event(MouseDownEvent {
+                    position: at,
+                    click_count,
+                    ..Default::default()
+                });
+                cx.simulate_event(MouseUpEvent {
+                    position: at,
+                    click_count,
+                    ..Default::default()
+                });
+                settle(cx);
+            }
+
+            assert_eq!(harness.requests(), [CanvasRequest::Focus(vec![id(1)])]);
+        }
+
+        #[gpui::test]
+        fn should_open_its_menu_on_a_right_click_its_program_does_not_hear(
+            cx: &mut TestAppContext,
+        ) {
+            let (harness, cx) = one(cx);
+            let right_click = |cx: &mut VisualTestContext| {
+                let at = middle("terminal impl", cx);
+                cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+                cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+                settle(cx);
+            };
+
+            right_click(cx);
+            assert!(cx.debug_bounds("context menu").is_some());
+            cx.simulate_keystrokes("escape");
+            settle(cx);
+
+            // It asks for the mouse.
+            let asks = Event::Output(1, b"\x1b[?1000h\x1b[?1006h".to_vec());
+            harness.remote.events.try_send(asks).unwrap();
+            settle(cx);
+            right_click(cx);
+            assert!(cx.debug_bounds("context menu").is_none());
+        }
+
+        #[gpui::test]
+        fn should_attach_again_once_its_pane_runs_something_new(cx: &mut TestAppContext) {
+            let (mut harness, cx) = one(cx);
+            click("terminal impl", cx);
+
+            let (pane, code) = (id(1), Some(1));
+            harness.deliver(ServerMessage::Exit { pane, code }, cx);
+            assert_eq!(harness.attached(), [], "it shows its last screen");
+            let state = AgentState::Idle;
+            harness.deliver(ServerMessage::State { pane, state }, cx);
+
+            let attached = harness.attached();
+            assert!(attached.contains(&Attached::To(id(1), 2)), "{attached:?}");
+            assert!(attached.contains(&Attached::No(1)), "{attached:?}");
+            assert_eq!(harness.keyboard(cx), Some(id(1)), "it keeps the keyboard");
+        }
+
+        #[gpui::test]
+        fn should_join_its_edges_level_with_its_header(cx: &mut TestAppContext) {
+            let channels = vec![channel(5, "review", &[(1, MEMBER)])];
+            let nodes = vec![node(1, 100., 60.), hub(5, 1000., 400.)];
+            let panes = vec![agent(1, "impl")];
+
+            let (harness, cx) = open_with_at(FULL, panes, channels, nodes, cx);
+
+            let (edge, _) = harness.edges(cx)[0];
+            assert_eq!(edge.card.at, point(px(705.), px(78.)));
+            assert_eq!(middle("port right impl", cx), point(px(700.), px(78.)));
+        }
+    }
+
+    mod minimap {
+        use super::*;
+
+        fn bounds(selector: &'static str, cx: &mut VisualTestContext) -> Bounds<Pixels> {
+            cx.debug_bounds(selector).expect(selector)
+        }
+
+        /// `impl`, far to the right and below the view, and the channel `review` in it.
+        fn far(cx: &mut TestAppContext) -> (Harness, &mut VisualTestContext) {
+            let nodes = vec![node(1, 6000., 3000.), hub(5, 400., 400.)];
+            let channels = vec![channel(5, "review", &[])];
+            open_with(vec![agent(1, "impl")], channels, nodes, cx)
+        }
+
+        #[gpui::test]
+        fn should_show_every_node_and_what_is_in_view_under_the_zoom_controls(
+            cx: &mut TestAppContext,
+        ) {
+            let (_, cx) = far(cx);
+
+            let map = bounds("minimap", cx);
+            assert_eq!(map.bottom_right(), point(px(1184.), px(784.)));
+            for part in ["minimap impl", "minimap #review", "minimap view"] {
+                assert!(bounds(part, cx).is_contained_within(&map), "{part}");
+            }
+            assert!(bounds("zoom fit", cx).bottom() < map.top());
+            let (hub, view) = (bounds("minimap #review", cx), bounds("minimap view", cx));
+            assert!(hub.is_contained_within(&view));
+        }
+
+        #[gpui::test]
+        fn should_not_show_on_an_empty_canvas(cx: &mut TestAppContext) {
+            let (_, cx) = open(Vec::new(), Vec::new(), cx);
+
+            assert!(cx.debug_bounds("minimap").is_none());
+            assert!(bounds("zoom fit", cx).bottom() > px(770.));
+        }
+
+        #[gpui::test]
+        fn should_look_where_its_view_is_dragged(cx: &mut TestAppContext) {
+            let (harness, cx) = far(cx);
+            let (view, node) = (bounds("minimap view", cx), bounds("minimap impl", cx));
+            // Held off its middle, which stays as far from the pointer.
+            let from = view.center() + point(px(5.), px(4.));
+
+            drag(from, node.center() - view.center(), cx);
+
+            let shown = harness.camera(cx).visible(size(px(1200.), px(800.)));
+            let middle = shown.middle();
+            let off = (middle.x - 6300.).abs().max((middle.y - 3196.).abs());
+            assert!(off < 60., "{middle:?}");
+            assert!(cx.debug_bounds("card impl").is_some());
+            assert_eq!(harness.placed(), [], "nothing moved");
+        }
+
+        #[gpui::test]
+        fn should_look_where_it_is_pressed(cx: &mut TestAppContext) {
+            let (_, cx) = far(cx);
+            assert!(cx.debug_bounds("card impl").is_none());
+
+            click("minimap impl", cx);
+
+            assert!(cx.debug_bounds("card impl").is_some());
+        }
+    }
+
+    mod tidying {
+        use super::*;
+
+        /// Two agents one over the other, both in the channel `review`, and one in none.
+        fn piled(cx: &mut TestAppContext) -> (Harness, &mut VisualTestContext) {
+            let panes = vec![agent(1, "impl"), agent(2, "fix"), agent(3, "docs")];
+            let channels = vec![channel(5, "review", &[(1, MEMBER), (2, MEMBER)])];
+            let nodes = vec![
+                node(1, 0., 0.),
+                node(2, 20., 20.),
+                node(3, 40., 40.),
+                hub(5, 60., 60.),
+            ];
+            open_with(panes, channels, nodes, cx)
+        }
+
+        fn rects(harness: &Harness, cx: &mut VisualTestContext) -> Vec<Rect> {
+            harness.read(cx, |canvas| canvas.rects().collect())
+        }
+
+        fn undo(cx: &mut VisualTestContext) {
+            let toast = cx.update(|_, cx| notice::shown(cx)).pop().expect("a toast");
+            let undo = toast.action.expect("an Undo");
+            assert_eq!(undo.label, "Undo");
+            cx.update(|window, cx| undo.run(window, cx));
+            settle(cx);
+        }
+
+        #[gpui::test]
+        fn should_lay_every_node_out_again_all_in_view(cx: &mut TestAppContext) {
+            let (harness, cx) = piled(cx);
+
+            click("canvas tidy", cx);
+
+            let rects = rects(&harness, cx);
+            for (at, rect) in rects.iter().enumerate() {
+                assert!(!rects[at + 1..].iter().any(|other| rect.overlaps(*other)));
+            }
+            let shown = harness.camera(cx).visible(size(px(1200.), px(800.)));
+            let all = around(rects.iter().copied().chain([shown]));
+            assert_eq!(all, Some(shown));
+            // The controls hide none of them.
+            let controls = cx.debug_bounds("zoom fit").expect("the controls");
+            for card in ["card impl", "card fix", "card docs"] {
+                let card = cx.debug_bounds(card).expect(card);
+                assert!(card.bottom() < controls.top() || card.right() < px(984.));
+            }
+            assert_eq!(harness.placed().len(), 4, "saved in one go");
+            assert_eq!(harness.toasts(cx), ["Canvas tidied"]);
+        }
+
+        #[gpui::test]
+        fn should_put_it_all_back_on_undo(cx: &mut TestAppContext) {
+            let (harness, cx) = piled(cx);
+            let (before, camera) = (rects(&harness, cx), harness.camera(cx));
+            click("canvas tidy", cx);
+            assert_ne!(rects(&harness, cx), before);
+
+            undo(cx);
+
+            assert_eq!(rects(&harness, cx), before);
+            assert_eq!(harness.camera(cx), camera);
+        }
+
+        #[gpui::test]
+        fn should_leave_out_of_an_undo_what_went_since(cx: &mut TestAppContext) {
+            let (harness, cx) = piled(cx);
+            click("canvas tidy", cx);
+            let left = vec![agent(1, "impl"), agent(2, "fix")];
+            harness.act(|canvas, window, cx| canvas.set_panes(left, window, cx), cx);
+
+            undo(cx);
+
+            let undone = harness.placed().split_off(4);
+            let nodes: Vec<Node> = undone.into_iter().map(|(node, ..)| node).collect();
+            assert_eq!(nodes.len(), 3);
+            assert!(!nodes.contains(&Node::Agent(id(3))));
+        }
+
+        #[gpui::test]
+        fn should_change_nothing_the_second_time(cx: &mut TestAppContext) {
+            let (harness, cx) = piled(cx);
+            click("canvas tidy", cx);
+            let tidied = rects(&harness, cx);
+
+            click("canvas tidy", cx);
+
+            assert_eq!(rects(&harness, cx), tidied);
+            assert_eq!(harness.placed().len(), 4);
+            assert_eq!(harness.toasts(cx).len(), 1);
+        }
+
+        #[gpui::test]
+        fn should_go_back_with_a_toast_when_refused(cx: &mut TestAppContext) {
+            let (harness, cx) = piled(cx);
+            let (before, camera) = (rects(&harness, cx), harness.camera(cx));
+            harness.api.refuse_next("internal", "disk full");
+
+            click("canvas tidy", cx);
+
+            assert_eq!(rects(&harness, cx), before);
+            assert_eq!(harness.camera(cx), camera);
+            assert_eq!(harness.toasts(cx), ["Couldn't tidy the canvas"]);
+        }
+
+        #[gpui::test]
+        fn should_keep_the_place_of_a_shell_whose_agent_left_clear(cx: &mut TestAppContext) {
+            let panes = vec![agent(1, "impl"), shell_pane(2, id(WORKSPACE))];
+            let nodes = vec![node(1, 0., 0.), node(2, 20., 20.)];
+            let (harness, cx) = open(panes, nodes, cx);
+
+            click("canvas tidy", cx);
+
+            let place = |n, cx: &mut VisualTestContext| {
+                let (x, y) = harness.place(n, cx).expect("a place");
+                Rect::agent(Place { x, y })
+            };
+            assert!(!place(1, cx).overlaps(place(2, cx)));
         }
     }
 
@@ -2547,7 +3469,8 @@ pub(super) mod tests {
             });
             cx.run_until_parked();
 
-            assert!(cx.debug_bounds("card impl").is_some());
+            // Fitted, so at its full size.
+            assert!(cx.debug_bounds("live impl").is_some());
         }
 
         #[gpui::test]
@@ -2602,33 +3525,28 @@ pub(super) mod tests {
                 cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
                 settle(cx);
             }
-            assert_eq!(harness.place(1, cx), Some((150., 80.)));
+            assert_eq!(harness.place(1, cx), Some((200., 100.)));
             assert!(harness.placed().is_empty(), "saved while it moves");
             let to = from + point(px(50.), px(20.));
             cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
             settle(cx);
 
-            assert_eq!(harness.placed(), [(Node::Agent(id(1)), 150., 80.)]);
+            assert_eq!(harness.placed(), [(Node::Agent(id(1)), 200., 100.)]);
             assert_eq!(harness.selected(cx), Some(Node::Agent(id(1))));
         }
 
         #[gpui::test]
         fn should_move_as_far_on_the_canvas_as_the_zoom_says(cx: &mut TestAppContext) {
             let (harness, cx) = open(vec![agent(1, "impl")], vec![node(1, 100., 60.)], cx);
-            harness.act(
-                |canvas, _, cx| {
-                    let half = Camera {
-                        zoom: 0.5,
-                        ..Camera::default()
-                    };
-                    canvas.look(half, cx);
-                },
-                cx,
-            );
+            let quarter = Camera {
+                zoom: 0.25,
+                ..CARDS
+            };
+            harness.act(|canvas, _, cx| canvas.look(quarter, cx), cx);
 
             drag(middle("card impl", cx), point(px(50.), px(20.)), cx);
 
-            assert_eq!(harness.placed(), [(Node::Agent(id(1)), 200., 100.)]);
+            assert_eq!(harness.placed(), [(Node::Agent(id(1)), 300., 140.)]);
         }
 
         #[gpui::test]
@@ -2687,7 +3605,7 @@ pub(super) mod tests {
 
         #[gpui::test]
         fn should_pan_with_the_wheel_and_by_dragging_the_plane(cx: &mut TestAppContext) {
-            let (harness, cx) = open(Vec::new(), Vec::new(), cx);
+            let (harness, cx) = open_at(FULL, Vec::new(), Vec::new(), cx);
 
             scroll(point(px(-30.), px(-10.)), Modifiers::none(), cx);
             let camera = harness.camera(cx);
@@ -2700,7 +3618,7 @@ pub(super) mod tests {
 
         #[gpui::test]
         fn should_zoom_about_the_pointer_with_ctrl_and_by_pinching(cx: &mut TestAppContext) {
-            let (harness, cx) = open(Vec::new(), Vec::new(), cx);
+            let (harness, cx) = open_at(FULL, Vec::new(), Vec::new(), cx);
             let at = point(px(600.), px(400.));
             let under = |camera: Camera| {
                 let at = camera.to_canvas(at);
@@ -2727,7 +3645,8 @@ pub(super) mod tests {
 
         #[gpui::test]
         fn should_zoom_and_fit_from_its_controls(cx: &mut TestAppContext) {
-            let (harness, cx) = open(vec![agent(1, "impl")], vec![node(1, 0., 0.)], cx);
+            let nodes = vec![node(1, 0., 0.)];
+            let (harness, cx) = open_at(FULL, vec![agent(1, "impl")], nodes, cx);
             let press = |button: &'static str, cx: &mut VisualTestContext| {
                 let at = middle(button, cx);
                 cx.simulate_click(at, Modifiers::none());
@@ -2747,7 +3666,7 @@ pub(super) mod tests {
 
         #[gpui::test]
         fn should_remember_where_it_was_left_once_it_rests(cx: &mut TestAppContext) {
-            let (harness, cx) = open(Vec::new(), Vec::new(), cx);
+            let (harness, cx) = open_at(FULL, Vec::new(), Vec::new(), cx);
             let left = |cx: &mut VisualTestContext| {
                 let read = cx.update(|_, cx| gui_state::read(cx, |s| s.camera(id(WORKSPACE))));
                 read.map(|camera| camera.x)
@@ -3158,7 +4077,7 @@ pub(super) mod tests {
             let (harness, cx) = open_with(panes, channels, nodes, cx);
 
             let hub = cx.debug_bounds("hub impl").expect("its hub");
-            assert_eq!(hub.center(), point(px(800.), px(196.)));
+            assert_eq!(hub.center(), point(px(400.), px(98.)));
             assert!(cx.debug_bounds("hub members 2").is_some());
             assert!(cx.debug_bounds("hub elsewhere").is_none());
             assert_eq!(harness.edges(cx).len(), 1);
@@ -3175,12 +4094,12 @@ pub(super) mod tests {
         #[gpui::test]
         fn should_put_a_new_channel_in_a_free_place_and_save_it(cx: &mut TestAppContext) {
             // The agent's node is right in the middle of the view.
-            let nodes = vec![node(1, 300., 204.)];
+            let nodes = vec![node(1, 900., 604.)];
             let channels = vec![channel(5, "impl", &[])];
 
             let (harness, cx) = open_with(vec![agent(1, "lead")], channels, nodes, cx);
 
-            assert_eq!(harness.placed(), [(Node::Channel(id(5)), 600., 676.)]);
+            assert_eq!(harness.placed(), [(Node::Channel(id(5)), 1200., 1076.)]);
             assert!(cx.debug_bounds("hub impl").is_some());
         }
 
@@ -3192,8 +4111,8 @@ pub(super) mod tests {
 
             drag(middle("hub impl", cx), point(px(-100.), px(54.)), cx);
 
-            assert_eq!(harness.placed(), [(Node::Channel(id(5)), 700., 250.)]);
-            assert_eq!(middle("hub impl", cx), point(px(700.), px(250.)));
+            assert_eq!(harness.placed(), [(Node::Channel(id(5)), 600., 304.)]);
+            assert_eq!(middle("hub impl", cx), point(px(300.), px(152.)));
             assert_eq!(harness.selected(cx), Some(Node::Channel(id(5))));
         }
 
@@ -3401,8 +4320,8 @@ pub(super) mod tests {
             let edges = harness.edges(cx);
             let (edge, stroke) = edges.last().expect("the edge drawn");
             assert!(stroke.dashed && stroke.at_hub && !stroke.at_card);
-            assert_eq!(edge.card.at, point(px(433.), px(196.)));
-            assert_eq!(edge.hub.at.y, px(196.), "it meets the hub's side");
+            assert_eq!(edge.card.at, point(px(283.), px(98.)));
+            assert_eq!(edge.hub.at.y, px(98.), "it meets the hub's side");
             assert!(joined(&harness).is_empty(), "joined while it is dragged");
 
             let_go(hub, cx);
@@ -3521,7 +4440,7 @@ pub(super) mod tests {
             let Some(Node::Channel(docs)) = harness.selected(cx) else {
                 panic!("its hub isn't selected");
             };
-            assert_eq!(harness.placed(), [(Node::Channel(docs), 700., 600.)]);
+            assert_eq!(harness.placed(), [(Node::Channel(docs), 1400., 1200.)]);
             assert_eq!(harness.edges(cx).len(), 2);
             // The canvas has the keyboard back.
             cx.simulate_keystrokes("escape");

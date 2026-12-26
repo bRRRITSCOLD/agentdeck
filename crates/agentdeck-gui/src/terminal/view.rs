@@ -5,6 +5,10 @@
 //! While its window is the active one it claims `primary`, so its size wins over other
 //! clients' (spec §5): when it goes live, and again whenever the window is activated.
 //!
+//! On a canvas (spec §15) it has a zoom instead ([`TerminalView::set_zoom`]): it shows the pane
+//! at the size the pane has, cut off where there is no room, and neither resizes it nor claims
+//! it. The wheel is the canvas's there unless the terminal has the keyboard.
+//!
 //! Selection, after GNOME Terminal: drag to select cells, double-click for a word,
 //! triple-click for a line, shift-click to extend. `secondary-shift-c` copies it and
 //! `secondary-shift-v` pastes the clipboard. On Linux a finished selection is also the primary
@@ -49,7 +53,7 @@ use gpui::{
     Window, canvas, div,
 };
 
-use super::element::{Layout, Metrics, Pointer, terminal};
+use super::element::{Fit, Layout, Pointer, terminal};
 use super::input::{self, Button, Mouse};
 use super::link;
 use super::open::{self, Opener};
@@ -122,7 +126,10 @@ pub struct TerminalView {
     channel: StreamId,
     sender: ws::Sender,
     attachment: Attachment,
-    /// Where the grid was last laid out, and the grid that fits.
+    /// Its text's size against the normal one, on a canvas; `None` where the pane takes the
+    /// size that fits.
+    zoom: Option<f32>,
+    /// Where the grid was last laid out.
     layout: Option<Layout>,
     /// The button pressed here and not yet let go.
     held: Option<Held>,
@@ -163,6 +170,7 @@ impl TerminalView {
             channel,
             sender,
             attachment: Attachment::Attaching,
+            zoom: None,
             layout: None,
             held: None,
             reported: None,
@@ -175,6 +183,26 @@ impl TerminalView {
         };
         view.attach();
         view
+    }
+
+    /// Shows the pane at the size it has, its text `zoom` times the normal size, as a canvas
+    /// does.
+    pub fn set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
+        if self.zoom != Some(zoom) {
+            self.zoom = Some(zoom);
+            cx.notify();
+        }
+    }
+
+    /// How its grid is laid out.
+    fn laid_out(&self) -> Fit {
+        match (self.zoom, &self.attachment) {
+            (Some(zoom), Attachment::Live(screen)) => Fit::Shown {
+                grid: screen.size(),
+                zoom,
+            },
+            _ => Fit::Filled,
+        }
     }
 
     /// Takes the pane's current folder from a fresh read of the pane.
@@ -200,9 +228,11 @@ impl TerminalView {
         });
     }
 
-    /// Makes this the pane's primary client, if it is live and its window is the active one.
+    /// Makes this the pane's primary client, if it is live, its window is the active one and
+    /// the pane takes the size that fits here.
     fn claim_primary(&self, window: &Window) {
-        if matches!(self.attachment, Attachment::Live(_)) && window.is_window_active() {
+        let live = matches!(self.attachment, Attachment::Live(_));
+        if live && self.zoom.is_none() && window.is_window_active() {
             let _ = self.sender.send(ClientMessage::Primary {
                 channel: self.channel,
             });
@@ -288,8 +318,11 @@ impl TerminalView {
         }
     }
 
-    /// Resizes a live pane to the grid that fits; whether its size changed.
+    /// Resizes a live pane to the grid that fits, but on a canvas; whether its size changed.
     fn fit(&mut self) -> bool {
+        if self.zoom.is_some() {
+            return false;
+        }
         let (Attachment::Live(screen), Some(Layout { grid, .. })) =
             (&mut self.attachment, self.layout)
         else {
@@ -321,7 +354,14 @@ impl TerminalView {
     }
 
     fn on_scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let line = Metrics::measure(window).cell.height;
+        if self.zoom.is_some() {
+            // The canvas pans under it until it has the keyboard, and zooms even then.
+            if !self.focus.is_focused(window) || event.modifiers.secondary(cx) {
+                return;
+            }
+            cx.stop_propagation();
+        }
+        let line = self.laid_out().metrics(window).cell.height;
         let delta = event.delta.pixel_delta(line);
         // GPUI's Linux backends turn a shifted wheel sideways; it still means up or down here.
         let pixels = if event.modifiers.shift && delta.y == Pixels::ZERO {
@@ -443,7 +483,10 @@ impl TerminalView {
     }
 
     fn on_right_down(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.report_press(Button::Right, event, cx);
+        if self.report_press(Button::Right, event, cx) {
+            // Or a canvas opens its menu too.
+            cx.stop_propagation();
+        }
     }
 
     /// Opens the link at `position`, if one is there and may be opened; whether a link was
@@ -872,7 +915,14 @@ impl Render for TerminalView {
             .on_action(cx.listener(Self::paste_clipboard))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_scroll(cx.listener(Self::on_scroll))
-            .child(terminal(frame, palette.background, on_layout, on_pointer))
+            .when(self.zoom.is_some(), |view| view.overflow_hidden())
+            .child(terminal(
+                frame,
+                self.laid_out(),
+                palette.background,
+                on_layout,
+                on_pointer,
+            ))
             .child(input)
             .when_some(status, |view, status| {
                 view.child(
@@ -914,6 +964,7 @@ fn heard(button: MouseButton) -> Option<Button> {
 fn blank() -> Frame {
     Frame {
         lines: Vec::new(),
+        rows: 0,
         cursor: None,
         preedit: None,
     }
@@ -1327,6 +1378,84 @@ mod tests {
                 harness.sent(),
                 [Outgoing::Message(ClientMessage::Detach { channel: 1 })]
             );
+        }
+    }
+
+    mod on_a_canvas {
+        use super::*;
+
+        /// A focused terminal showing `snapshot` of a 200 × 90 pane at 80%.
+        fn zoomed<'a>(
+            snapshot: &[u8],
+            cx: &'a mut TestAppContext,
+        ) -> (Harness, &'a mut VisualTestContext) {
+            let (mut harness, cx) = Harness::open(cx);
+            (harness.view(cx)).update(cx, |view, cx| view.set_zoom(0.8, cx));
+            harness.focus(cx);
+            harness.draw(cx);
+            harness.attached(200, 90, snapshot, cx);
+            harness.draw(cx);
+            harness.sent();
+            (harness, cx)
+        }
+
+        fn layout(harness: &Harness, cx: &mut VisualTestContext) -> Layout {
+            let view = harness.view(cx);
+            view.read_with(cx, |view, _| view.layout).expect("laid out")
+        }
+
+        fn grid(cols: u16, rows: u16) -> GridSize {
+            GridSize { cols, rows }
+        }
+
+        #[gpui::test]
+        fn should_keep_the_panes_own_grid_and_never_ask_for_another(cx: &mut TestAppContext) {
+            let (mut harness, cx) = zoomed(b"$ ", cx);
+            assert_eq!(layout(&harness, cx).grid, grid(200, 90));
+
+            harness.activate(cx);
+            cx.simulate_resize(gpui::size(px(500.), px(300.)));
+            harness.draw(cx);
+            assert_eq!(harness.sent(), [], "nor claimed it");
+
+            let (channel, cols, rows) = (1, 120, 40);
+            let resized = ServerMessage::Resize {
+                channel,
+                cols,
+                rows,
+            };
+            harness.deliver(Event::Message(resized), cx);
+            harness.draw(cx);
+            assert_eq!(layout(&harness, cx).grid, grid(120, 40));
+        }
+
+        #[gpui::test]
+        fn should_draw_its_text_at_the_zoom(cx: &mut TestAppContext) {
+            let (harness, cx) = zoomed(b"$ ", cx);
+            let small = layout(&harness, cx).cell;
+
+            (harness.view(cx)).update(cx, |view, cx| view.set_zoom(1.6, cx));
+            harness.draw(cx);
+
+            let large = layout(&harness, cx).cell;
+            assert!((large.height / small.height - 2.).abs() < 0.05);
+            assert!((large.width / small.width - 2.).abs() < 0.05);
+        }
+
+        #[gpui::test]
+        fn should_type_at_the_cell_a_click_is_on_with_its_top_cut_off(cx: &mut TestAppContext) {
+            let lines: String = (0..89).map(|n| format!("{n}\r\n")).collect();
+            let (mut harness, cx) = zoomed(format!("{lines}\x1b[?1000h> ").as_bytes(), cx);
+            let at = harness.at(89, 1, Side::Left, cx);
+            let layout = layout(&harness, cx);
+            assert!(layout.origin.y < px(0.), "{layout:?}");
+            assert!(layout.shown.contains(&at), "the last row shows");
+
+            cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+
+            // X10 coordinates: 32 and the cell counted from 1.
+            let press = [0x1b, b'[', b'M', 32, 32 + 2, 32 + 90];
+            assert_eq!(harness.sent(), [Outgoing::Input(1, press.to_vec())]);
         }
     }
 

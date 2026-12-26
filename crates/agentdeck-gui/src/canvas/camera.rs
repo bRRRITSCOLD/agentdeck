@@ -1,10 +1,10 @@
 //! How far a canvas is panned and zoomed: the transform between its units and the pixels of the
 //! view showing it (spec §15). One unit is a pixel at 100% zoom.
 
-use gpui::{Pixels, Point, Size, point, px};
+use gpui::{Pixels, Point, Size, point, px, size};
 use serde::{Deserialize, Serialize};
 
-use super::places::{Place, Rect};
+use super::places::{Place, Rect, around};
 
 /// The least a canvas zooms to, 20%.
 pub const ZOOM_MIN: f64 = 0.2;
@@ -12,14 +12,16 @@ pub const ZOOM_MIN: f64 = 0.2;
 /// The most it zooms to, 150%.
 pub const ZOOM_MAX: f64 = 1.5;
 
+/// The least zoom, in percent as the controls show it, an agent is its live terminal at.
+const LIVE_FROM: f64 = 80.;
+
 /// How much one press of − or + zooms by: ten percent, to the next multiple of it.
 const ZOOM_STEP: f64 = 0.1;
 
 /// How far a wheel or a pinch over 100px zooms: by e^(100 × this), about 1.35 times.
 const WHEEL_ZOOM: f64 = 0.003;
 
-/// The room Fit leaves around the nodes, which keeps them clear of the toolbar and the zoom
-/// controls.
+/// The room Fit leaves around the nodes, which keeps them clear of the toolbar.
 const FIT_MARGIN: f64 = 72.;
 
 /// The grid's dots are this far apart, in pixels, at 100%; Penpot `GridDots` draws them so.
@@ -116,8 +118,53 @@ impl Camera {
         format!("{:.0}%", self.zoom * 100.)
     }
 
-    /// Looking at all of `around` from the middle of a view of `view`, at 100% at most.
-    pub fn fitting(around: Rect, view: Size<Pixels>) -> Camera {
+    /// Whether an agent is its live terminal, not a card: once the level reads 80%.
+    pub fn live(self) -> bool {
+        (self.zoom * 100.).round() >= LIVE_FROM
+    }
+
+    /// Looking at `middle` from the middle of a view of `view`.
+    pub fn centred_on(self, middle: Place, view: Size<Pixels>) -> Camera {
+        let shown = self.visible(view);
+        Camera {
+            x: middle.x - shown.w / 2.,
+            y: middle.y - shown.h / 2.,
+            ..self
+        }
+    }
+
+    /// Looking at all of `nodes` from the middle of a view of `view`, at 100% at most; `None`
+    /// with none. Controls cover `corner` of it, at the bottom right: when a node would lie
+    /// under them, all are beside or above them, whichever shows them larger.
+    pub fn fitting(nodes: &[Rect], view: Size<Pixels>, corner: Size<Pixels>) -> Option<Camera> {
+        let all = around(nodes.iter().copied())?;
+        let whole = Camera::framing(all, view);
+        let shown = whole.visible(view);
+        let (w, h) = (whole.to_units(corner.width), whole.to_units(corner.height));
+        let covered = Rect {
+            x: shown.x + shown.w - w,
+            y: shown.y + shown.h - h,
+            w,
+            h,
+        };
+        if !nodes.iter().any(|node| node.overlaps(covered)) {
+            return Some(whole);
+        }
+        let beside = Camera::framing(all, size(view.width - corner.width, view.height));
+        let above = Camera::framing(all, size(view.width, view.height - corner.height));
+        Some(match beside.zoom > above.zoom {
+            true => beside,
+            false => above,
+        })
+    }
+
+    /// `length` of the view, in the canvas's units.
+    fn to_units(self, length: Pixels) -> f64 {
+        f64::from(length) / self.zoom
+    }
+
+    /// Looking at `around` from the middle of a view of `view`, at 100% at most.
+    fn framing(around: Rect, view: Size<Pixels>) -> Camera {
         let (width, height) = (f64::from(view.width), f64::from(view.height));
         let across = (width - 2. * FIT_MARGIN) / around.w;
         let down = (height - 2. * FIT_MARGIN) / around.h;
@@ -153,8 +200,6 @@ impl Camera {
 
 #[cfg(test)]
 mod tests {
-    use gpui::size;
-
     use super::*;
 
     const HALF: Camera = Camera {
@@ -274,6 +319,33 @@ mod tests {
         }
     }
 
+    mod live {
+        use super::*;
+
+        #[test]
+        fn should_show_live_terminals_once_the_level_reads_80_percent() {
+            for (zoom, live) in [(0.7, false), (0.794, false), (0.796, true), (0.8, true)] {
+                let camera = Camera { zoom, ..HALF };
+                assert_eq!(camera.live(), live, "{}", camera.level());
+            }
+            assert!(Camera { zoom: 0.7, ..HALF }.step_in() >= 0.8);
+        }
+    }
+
+    mod centred_on {
+        use super::*;
+
+        #[test]
+        fn should_put_the_place_in_the_middle_of_the_view() {
+            let (view, middle) = (size(px(400.), px(200.)), Place { x: 300., y: 150. });
+
+            let camera = HALF.centred_on(middle, view);
+
+            assert_eq!(camera.to_view(middle), point(px(200.), px(100.)));
+            assert_eq!(camera.zoom, HALF.zoom);
+        }
+    }
+
     mod fitting {
         use super::*;
 
@@ -281,6 +353,63 @@ mod tests {
             width: px(1179.),
             height: px(814.),
         };
+
+        /// Looking at `nodes` with nothing over the view.
+        fn fitting(nodes: &[Rect]) -> Camera {
+            Camera::fitting(nodes, VIEW, Size::default()).expect("a node")
+        }
+
+        #[test]
+        fn should_have_nothing_to_look_at_with_no_nodes() {
+            assert_eq!(Camera::fitting(&[], VIEW, Size::default()), None);
+        }
+
+        #[test]
+        fn should_keep_every_node_clear_of_what_covers_the_corner() {
+            let corner = size(px(216.), px(200.));
+            let node = |x, y| Rect::agent(Place { x, y });
+            // A wide row, which fits best above the corner, and a tall column, beside it.
+            let row: Vec<Rect> = (0..5).map(|n| node(f64::from(n) * 640., 0.)).collect();
+            let block: Vec<Rect> = (row.iter().copied())
+                .chain((0..2).map(|n| node(2560., 440. + f64::from(n) * 440.)))
+                .collect();
+            let column: Vec<Rect> = (0..4).map(|n| node(0., f64::from(n) * 440.)).collect();
+            let two_columns: Vec<Rect> = (column.iter().copied())
+                .chain(column.iter().map(|at| node(1400., at.y)))
+                .collect();
+
+            for nodes in [row, block, column, two_columns] {
+                let camera = Camera::fitting(&nodes, VIEW, corner).expect("nodes");
+
+                let shown = camera.visible(VIEW);
+                let clear = |x: f64, y: f64| {
+                    let at = point(
+                        px(((x - camera.x) * camera.zoom) as f32),
+                        px(((y - camera.y) * camera.zoom) as f32),
+                    );
+                    at.x <= VIEW.width - corner.width || at.y <= VIEW.height - corner.height
+                };
+                for node in &nodes {
+                    assert!(shown.x < node.x && shown.x + shown.w > node.x + node.w);
+                    assert!(shown.y < node.y && shown.y + shown.h > node.y + node.h);
+                    assert!(
+                        clear(node.x + node.w, node.y + node.h),
+                        "{camera:?}: {node:?}"
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn should_look_from_the_middle_when_no_node_reaches_the_corner() {
+            let node = |x, y| Rect::agent(Place { x, y });
+            // The bottom right of what is around them all is empty.
+            let nodes = [node(0., 0.), node(1800., 0.), node(0., 900.)];
+
+            let camera = Camera::fitting(&nodes, VIEW, size(px(216.), px(200.)));
+
+            assert_eq!(camera, Some(fitting(&nodes)));
+        }
 
         #[test]
         fn should_show_all_of_it_in_the_middle() {
@@ -291,7 +420,7 @@ mod tests {
                 h: 1200.,
             };
 
-            let camera = Camera::fitting(around, VIEW);
+            let camera = fitting(&[around]);
 
             let shown = camera.visible(VIEW);
             assert!(shown.x < around.x && shown.x + shown.w > around.x + around.w);
@@ -309,7 +438,7 @@ mod tests {
                 h: 50.,
             };
 
-            assert_eq!(Camera::fitting(around, VIEW).zoom, 1.);
+            assert_eq!(fitting(&[around]).zoom, 1.);
         }
 
         #[test]
@@ -321,7 +450,8 @@ mod tests {
                 h: 392.,
             };
 
-            let camera = Camera::fitting(around, size(px(20.), px(20.)));
+            let camera = Camera::fitting(&[around], size(px(20.), px(20.)), Size::default())
+                .expect("a node");
 
             assert_eq!(camera.zoom, ZOOM_MIN);
         }

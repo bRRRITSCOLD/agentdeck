@@ -102,7 +102,8 @@ fn bindings(cx: &App) -> Vec<KeyBinding> {
     };
     let workspace = context(WORKSPACE);
     let terminal = context(TERMINAL);
-    let canvas = context(CANVAS);
+    // A live terminal on the canvas has these keys itself.
+    let canvas = context(&format!("{CANVAS} && !{TERMINAL}"));
     let menu = context(CONTEXT_MENU);
     let new_channel = context(NEW_CHANNEL);
     // Matches at gpui-base's dialog, as deep as its own `enter` (its `Confirm`, which
