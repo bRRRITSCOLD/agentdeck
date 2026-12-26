@@ -4,8 +4,8 @@
 use std::time::Duration;
 
 use agentdeck_client::types::{
-    Channel, ChannelPatch, InputWhen, MemberRole, Message, NewChannel, NewMember, NewMessage, Pane,
-    PaneInput, PanePatch, PaneRespawn, PaneRun, PostedMessage,
+    Channel, ChannelPatch, ChannelsPatch, InputWhen, MemberRole, Message, NewChannel, NewMember,
+    NewMessage, Pane, PaneInput, PanePatch, PaneRespawn, PaneRun, PostedMessage, SettingsPatch,
 };
 use agentdeck_client::{Client, Error, ResponseValue};
 use agentdeck_core::ws::{ClientMessage, Entity, ServerMessage};
@@ -933,9 +933,26 @@ mod delivery {
 mod pause {
     use super::*;
 
+    /// Sets `channels.pause_after`.
+    async fn pause_after(daemon: &TestDaemon, posts: u32) {
+        let patch = SettingsPatch {
+            channels: Some(ChannelsPatch {
+                pause_after: Some(posts),
+            }),
+            ..SettingsPatch::default()
+        };
+        let set = daemon.client.settings_update().body(patch).send().await;
+        assert_eq!(set.expect("set it").channels.pause_after, posts);
+    }
+
     /// A channel `impl` with two agents that posted to it by turns, `posts` times in all, each
-    /// post `post <n>`; and the two.
-    async fn answering(daemon: &TestDaemon, place: &Place, posts: u32) -> (ChannelId, [PaneId; 2]) {
+    /// post `post <n>`; and the two. Those after the first `free` were held.
+    async fn answering(
+        daemon: &TestDaemon,
+        place: &Place,
+        posts: u32,
+        free: u32,
+    ) -> (ChannelId, [PaneId; 2]) {
         let client = &daemon.client;
         let agents = [
             idle(daemon, place, Agent::Claude).await,
@@ -946,7 +963,7 @@ mod pause {
         for n in 1..=posts {
             let by = agents[(n as usize + 1) % 2];
             let posted = posted(client, channel, Some(by), &format!("post {n}")).await;
-            assert_eq!(posted.expect("post").held, n > 20, "post {n}");
+            assert_eq!(posted.expect("post").held, n > free, "post {n}");
         }
         (channel, agents)
     }
@@ -976,7 +993,7 @@ mod pause {
         let client = &daemon.client;
         let place = Place::new(&daemon).await;
 
-        let (channel, [claude, codex]) = answering(&daemon, &place, 22).await;
+        let (channel, [claude, codex]) = answering(&daemon, &place, 22, 20).await;
 
         let paused = get(client, channel).await;
         assert_eq!(
@@ -1000,11 +1017,76 @@ mod pause {
     }
 
     #[tokio::test]
+    async fn should_pause_after_as_many_agent_posts_as_the_setting_says() {
+        let daemon = TestDaemon::start().await;
+        let client = &daemon.client;
+        let place = Place::new(&daemon).await;
+        pause_after(&daemon, 3).await;
+
+        let (channel, [claude, codex]) = answering(&daemon, &place, 4, 3).await;
+
+        let paused = get(client, channel).await;
+        assert_eq!(
+            (paused.agent_posts, paused.paused, paused.held),
+            (4, true, 1)
+        );
+        has_received(&daemon, codex, &named([1, 3].into_iter())).await;
+        has_received(&daemon, claude, &named([2].into_iter())).await;
+    }
+
+    #[tokio::test]
+    async fn should_never_pause_with_the_setting_off() {
+        let daemon = TestDaemon::start().await;
+        let client = &daemon.client;
+        let place = Place::new(&daemon).await;
+        pause_after(&daemon, 0).await;
+
+        let (channel, _) = answering(&daemon, &place, 25, 25).await;
+
+        let now = get(client, channel).await;
+        assert_eq!((now.agent_posts, now.paused, now.held), (25, false, 0));
+    }
+
+    #[tokio::test]
+    async fn should_pause_at_the_next_agent_post_once_the_setting_is_under_the_count() {
+        let daemon = TestDaemon::start().await;
+        let client = &daemon.client;
+        let place = Place::new(&daemon).await;
+        let (channel, [claude, _]) = answering(&daemon, &place, 5, 20).await;
+
+        pause_after(&daemon, 2).await;
+
+        assert!(!get(client, channel).await.paused, "not until a post");
+        let next = posted(client, channel, Some(claude), "post 6").await;
+        assert!(!next.expect("post").held, "the one that pauses it goes out");
+        let now = get(client, channel).await;
+        assert_eq!((now.agent_posts, now.paused, now.held), (6, true, 0));
+    }
+
+    #[tokio::test]
+    async fn should_stay_paused_until_resumed_once_the_setting_is_off() {
+        let daemon = TestDaemon::start().await;
+        let client = &daemon.client;
+        let place = Place::new(&daemon).await;
+        pause_after(&daemon, 2).await;
+        let (channel, [claude, _]) = answering(&daemon, &place, 3, 2).await;
+
+        pause_after(&daemon, 0).await;
+
+        let next = posted(client, channel, Some(claude), "post 4").await;
+        assert!(next.expect("post").held);
+        let resumed = answer(client.channel_resume().id(channel).send().await).expect("resume");
+        assert_eq!((resumed.paused, resumed.held), (false, 0));
+        let after = posted(client, channel, Some(claude), "post 5").await;
+        assert!(!after.expect("post").held);
+    }
+
+    #[tokio::test]
     async fn should_start_the_count_again_at_a_post_from_the_user() {
         let daemon = TestDaemon::start().await;
         let client = &daemon.client;
         let place = Place::new(&daemon).await;
-        let (channel, [claude, _]) = answering(&daemon, &place, 19).await;
+        let (channel, [claude, _]) = answering(&daemon, &place, 19, 20).await;
 
         post(client, channel, None, "go on").await.expect("post");
         let next = posted(client, channel, Some(claude), "going").await;
@@ -1019,7 +1101,7 @@ mod pause {
         let daemon = TestDaemon::start().await;
         let client = &daemon.client;
         let place = Place::new(&daemon).await;
-        let (channel, [claude, _]) = answering(&daemon, &place, 22).await;
+        let (channel, [claude, _]) = answering(&daemon, &place, 22, 20).await;
 
         let go = posted(client, channel, None, "go on").await.expect("post");
 
@@ -1035,7 +1117,7 @@ mod pause {
         let daemon = TestDaemon::start().await;
         let client = &daemon.client;
         let place = Place::new(&daemon).await;
-        let (channel, _) = answering(&daemon, &place, 3).await;
+        let (channel, _) = answering(&daemon, &place, 3, 20).await;
 
         let resumed = answer(client.channel_resume().id(channel).send().await).expect("resume");
 

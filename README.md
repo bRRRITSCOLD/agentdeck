@@ -66,7 +66,7 @@ A line starting `#impl (lead):` is a post by the agent `lead` in the channel `im
 
 To hand a running agent work, paste it into its Pane, or send it from a shell: `agentdeck agent send <pane> "<text>"` waits until the Pane is idle or done (never while it is blocked), then types the text and presses Enter (`--now` types it at once).
 
-To let agents work together, put them in a channel: `agentdeck channel new impl --ws <ws>`, then `agentdeck channel join impl <agent> --ws <ws>` for each (`agent ls` prints their names). A post reaches every other member once it is idle or done; you post with `agentdeck send impl "<text>" --ws <ws>`. After 20 agent posts in a row the channel pauses until you post or run `agentdeck channel resume impl --ws <ws>`.
+To let agents work together, put them in a channel: `agentdeck channel new impl --ws <ws>`, then `agentdeck channel join impl <agent> --ws <ws>` for each (`agent ls` prints their names). A post reaches every other member once it is idle or done; you post with `agentdeck send impl "<text>" --ws <ws>`. After 20 agent posts in a row the channel pauses until you post or run `agentdeck channel resume impl --ws <ws>`. Settings has the 20, as does `agentdeck config set channels.pause_after 50`; `0` turns the pause off.
 
 agentdeck no longer has an MCP server: if you added one with an older `agentdeck mcp install`, remove it with `claude mcp remove --scope user agentdeck` and by deleting `[mcp_servers.agentdeck]` from `~/.codex/config.toml`.
 

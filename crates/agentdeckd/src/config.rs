@@ -20,8 +20,8 @@ use serde_json::Value as Json;
 use toml_edit::{DocumentMut, Item};
 
 use crate::model::{
-    AppearanceSettings, GuiSettings, PrSyncSettings, Settings, SettingsPatch, TerminalSettings,
-    ThemePreference,
+    AppearanceSettings, ChannelsSettings, GuiSettings, PrSyncSettings, Settings, SettingsPatch,
+    TerminalSettings, ThemePreference,
 };
 
 /// The environment variable that overrides `[pr_sync] max_age_days` (tests use it). Empty is
@@ -40,6 +40,9 @@ pub const FILE_OPENER_KEY: &str = "terminal.file_opener";
 /// The dotted key of whether the GUI asks before quitting while agents run.
 pub const CONFIRM_QUIT_KEY: &str = "gui.confirm_quit";
 
+/// The dotted key of how many agent posts in a row pause a channel.
+pub const PAUSE_AFTER_KEY: &str = "channels.pause_after";
+
 /// The PR age cutoff when nothing sets one.
 const DEFAULT_MAX_AGE_DAYS: u32 = 90;
 
@@ -57,6 +60,8 @@ pub struct FileValues {
     pub file_opener: String,
     /// `gui.confirm_quit`.
     pub confirm_quit: bool,
+    /// `channels.pause_after`.
+    pub pause_after: u32,
 }
 
 impl Default for FileValues {
@@ -66,6 +71,7 @@ impl Default for FileValues {
             max_age_days: DEFAULT_MAX_AGE_DAYS,
             file_opener: opener::DEFAULT.to_owned(),
             confirm_quit: true,
+            pause_after: ChannelsSettings::default().pause_after,
         }
     }
 }
@@ -122,6 +128,18 @@ impl FileValues {
                 ),
             }
         }
+        if let Some(item) = lookup(&doc, PAUSE_AFTER_KEY) {
+            match item
+                .as_integer()
+                .and_then(|posts| u32::try_from(posts).ok())
+            {
+                Some(posts) => values.pause_after = posts,
+                None => tracing::warn!(
+                    "config.toml: {PAUSE_AFTER_KEY} isn't a count of posts; using {}",
+                    values.pause_after
+                ),
+            }
+        }
         values
     }
 
@@ -137,6 +155,9 @@ impl FileValues {
         }
         if let Some(confirm) = changes.confirm_quit {
             self.confirm_quit = confirm;
+        }
+        if let Some(posts) = changes.pause_after {
+            self.pause_after = posts;
         }
     }
 }
@@ -183,6 +204,9 @@ pub fn effective(file: FileValues, env: EnvOverrides) -> Settings {
         gui: GuiSettings {
             confirm_quit: file.confirm_quit,
         },
+        channels: ChannelsSettings {
+            pause_after: file.pause_after,
+        },
         overridden_by_env,
     }
 }
@@ -198,6 +222,8 @@ pub struct Changes {
     pub file_opener: Option<String>,
     /// A new `gui.confirm_quit`.
     pub confirm_quit: Option<bool>,
+    /// A new `channels.pause_after`.
+    pub pause_after: Option<u32>,
 }
 
 /// A PATCH named a key that isn't a setting, or gave one a value it can't take.
@@ -256,16 +282,7 @@ pub fn validate(patch: &SettingsPatch) -> Result<Changes, InvalidSetting> {
     for (key, value) in section_entries("pr_sync", patch.pr_sync.as_ref())? {
         match key.as_str() {
             MAX_AGE_KEY => {
-                let days = value
-                    .as_u64()
-                    .and_then(|days| u32::try_from(days).ok())
-                    .ok_or_else(|| {
-                        InvalidSetting::new(
-                            MAX_AGE_KEY,
-                            format!("must be a whole number of days, 0 or more, not {value}"),
-                        )
-                    })?;
-                changes.max_age_days = Some(days);
+                changes.max_age_days = Some(count(MAX_AGE_KEY, value, "days")?);
             }
             _ => return Err(InvalidSetting::new(key, "isn't a setting")),
         }
@@ -300,7 +317,25 @@ pub fn validate(patch: &SettingsPatch) -> Result<Changes, InvalidSetting> {
             _ => return Err(InvalidSetting::new(key, "isn't a setting")),
         }
     }
+    for (key, value) in section_entries("channels", patch.channels.as_ref())? {
+        match key.as_str() {
+            PAUSE_AFTER_KEY => {
+                changes.pause_after = Some(count(PAUSE_AFTER_KEY, value, "posts")?);
+            }
+            _ => return Err(InvalidSetting::new(key, "isn't a setting")),
+        }
+    }
     Ok(changes)
+}
+
+/// The count of `what` that `key` takes.
+fn count(key: &str, value: &Json, what: &str) -> Result<u32, InvalidSetting> {
+    (value.as_u64())
+        .and_then(|n| u32::try_from(n).ok())
+        .ok_or_else(|| {
+            let reason = format!("must be a whole number of {what}, 0 or more, not {value}");
+            InvalidSetting::new(key, reason)
+        })
 }
 
 /// A section's non-null entries, each with its dotted key.
@@ -336,6 +371,9 @@ pub fn write_changes(text: &str, changes: &Changes) -> Result<String, toml_edit:
     }
     if let Some(confirm) = changes.confirm_quit {
         set(&mut doc, CONFIRM_QUIT_KEY, confirm.into());
+    }
+    if let Some(posts) = changes.pause_after {
+        set(&mut doc, PAUSE_AFTER_KEY, i64::from(posts).into());
     }
     Ok(doc.to_string())
 }
@@ -428,6 +466,11 @@ impl Config {
         effective(self.file().clone(), self.inner.env)
     }
 
+    /// `channels.pause_after` as it is now; `0` for never.
+    pub fn pause_after(&self) -> u32 {
+        self.file().pause_after
+    }
+
     /// `pr_sync.max_age_days` as PR sync uses it now; `0` for no cutoff.
     pub fn max_age_days(&self) -> u32 {
         self.settings().pr_sync.max_age_days
@@ -510,7 +553,7 @@ mod tests {
         }
 
         #[test]
-        fn should_default_to_system_90_days_xdg_open_and_asking_without_a_file() {
+        fn should_default_to_system_90_days_xdg_open_asking_and_20_posts_without_a_file() {
             assert_eq!(
                 read(None),
                 FileValues {
@@ -518,6 +561,7 @@ mod tests {
                     max_age_days: 90,
                     file_opener: "xdg-open {path}".into(),
                     confirm_quit: true,
+                    pause_after: 20,
                 }
             );
         }
@@ -531,13 +575,27 @@ mod tests {
         #[test]
         fn should_read_every_key() {
             let values = read(Some(
-                "[appearance]\ntheme = \"dark\"\n[pr_sync]\nmax_age_days = 30\n[terminal]\nfile_opener = \"code -g {path}:{line}\"\n[gui]\nconfirm_quit = false\n",
+                "[appearance]\ntheme = \"dark\"\n[pr_sync]\nmax_age_days = 30\n[terminal]\nfile_opener = \"code -g {path}:{line}\"\n[gui]\nconfirm_quit = false\n[channels]\npause_after = 50\n",
             ));
 
             assert_eq!(values.theme, ThemePreference::Dark);
             assert_eq!(values.max_age_days, 30);
             assert_eq!(values.file_opener, "code -g {path}:{line}");
             assert!(!values.confirm_quit);
+            assert_eq!(values.pause_after, 50);
+        }
+
+        #[test]
+        fn should_pause_after_20_posts_when_the_count_is_not_one() {
+            for posts in ["-1", "1.5", "\"off\"", "false"] {
+                let text = format!("[channels]\npause_after = {posts}\n");
+                assert_eq!(read(Some(&text)).pause_after, 20, "{posts}");
+            }
+        }
+
+        #[test]
+        fn should_read_a_pause_that_is_off() {
+            assert_eq!(read(Some("[channels]\npause_after = 0\n")).pause_after, 0);
         }
 
         #[test]
@@ -640,6 +698,7 @@ mod tests {
             assert_eq!(settings.pr_sync.max_age_days, 30);
             assert_eq!(settings.appearance.theme, ThemePreference::System);
             assert!(settings.gui.confirm_quit);
+            assert_eq!(settings.channels.pause_after, 20);
             assert!(settings.overridden_by_env.is_empty());
         }
 
@@ -671,6 +730,7 @@ mod tests {
                 "pr_sync": { "max_age_days": 0 },
                 "terminal": { "file_opener": "code -g {path}:{line}" },
                 "gui": { "confirm_quit": false },
+                "channels": { "pause_after": 0 },
             })))
             .unwrap();
 
@@ -681,6 +741,7 @@ mod tests {
                     max_age_days: Some(0),
                     file_opener: Some("code -g {path}:{line}".into()),
                     confirm_quit: Some(false),
+                    pause_after: Some(0),
                 }
             );
         }
@@ -691,6 +752,16 @@ mod tests {
                 assert_eq!(
                     invalid_key(json!({"gui": {"confirm_quit": value}})),
                     CONFIRM_QUIT_KEY
+                );
+            }
+        }
+
+        #[test]
+        fn should_name_a_pause_that_is_not_a_count_of_posts() {
+            for posts in [json!(-1), json!(1.5), json!("off"), json!(false)] {
+                assert_eq!(
+                    invalid_key(json!({"channels": {"pause_after": posts}})),
+                    PAUSE_AFTER_KEY
                 );
             }
         }
@@ -760,6 +831,7 @@ mod tests {
             );
             assert_eq!(invalid_key(json!({"terminal": {"x": 1}})), "terminal.x");
             assert_eq!(invalid_key(json!({"gui": {"x": 1}})), "gui.x");
+            assert_eq!(invalid_key(json!({"channels": {"x": 1}})), "channels.x");
             assert_eq!(invalid_key(json!({"editor": {"x": 1}})), "editor");
             assert_eq!(invalid_key(json!({"pr_sync": 30})), "pr_sync");
         }
@@ -801,13 +873,14 @@ mod tests {
                     max_age_days: Some(30),
                     file_opener: Some("code {path}".into()),
                     confirm_quit: Some(false),
+                    pause_after: Some(50),
                 },
             )
             .unwrap();
 
             assert_eq!(
                 text,
-                "[appearance]\ntheme = \"dark\"\n\n[pr_sync]\nmax_age_days = 30\n\n[terminal]\nfile_opener = \"code {path}\"\n\n[gui]\nconfirm_quit = false\n"
+                "[appearance]\ntheme = \"dark\"\n\n[pr_sync]\nmax_age_days = 30\n\n[terminal]\nfile_opener = \"code {path}\"\n\n[gui]\nconfirm_quit = false\n\n[channels]\npause_after = 50\n"
             );
         }
 

@@ -52,6 +52,15 @@ pub struct Snapshot {
     pub channels: Vec<Channel>,
 }
 
+/// What paused `channel`: "20 agent posts in a row". The posts since, which it holds, count on
+/// in `agent_posts`, so they are left out.
+pub fn agent_posts_in_a_row(channel: &Channel) -> String {
+    match channel.agent_posts.saturating_sub(channel.held) {
+        1 => "1 agent post".into(),
+        posts => format!("{posts} agent posts in a row"),
+    }
+}
+
 /// A row's counts; a zero hides its count.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Counts {

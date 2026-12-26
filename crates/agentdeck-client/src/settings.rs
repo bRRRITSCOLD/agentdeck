@@ -84,7 +84,8 @@ pub async fn set(client: &Client, key: &str, value: Value) -> Result<Settings, A
 mod tests {
     use super::*;
     use crate::types::{
-        AppearanceSettings, GuiSettings, PrSyncSettings, TerminalSettings, ThemePreference,
+        AppearanceSettings, ChannelsSettings, GuiSettings, PrSyncSettings, TerminalSettings,
+        ThemePreference,
     };
 
     fn settings() -> Settings {
@@ -99,6 +100,7 @@ mod tests {
             gui: GuiSettings {
                 confirm_quit: false,
             },
+            channels: ChannelsSettings { pause_after: 0 },
             overridden_by_env: vec!["pr_sync.max_age_days".into()],
         }
     }
@@ -112,11 +114,27 @@ mod tests {
                 entries(&settings()),
                 [
                     ("appearance.theme".to_owned(), json!("dark")),
+                    ("channels.pause_after".to_owned(), json!(0)),
                     ("gui.confirm_quit".to_owned(), json!(false)),
                     ("pr_sync.max_age_days".to_owned(), json!(30)),
                     ("terminal.file_opener".to_owned(), json!("code {path}")),
                 ]
             );
+        }
+    }
+
+    /// What `Settings` reads as, sent by a daemon from before a section.
+    mod an_older_daemons {
+        use super::*;
+
+        #[test]
+        fn should_pause_channels_after_20_posts_as_it_does() {
+            let mut body = serde_json::to_value(settings()).expect("settings");
+            body.as_object_mut().expect("an object").remove("channels");
+
+            let read: Settings = serde_json::from_value(body).expect("settings without channels");
+
+            assert_eq!(read.channels.pause_after, 20);
         }
     }
 

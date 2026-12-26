@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use agentdeck_client::types::{
-    AppearancePatch, GuiPatch, PrSyncPatch, Settings, SettingsPatch, TerminalPatch, ThemePreference,
+    AppearancePatch, ChannelsPatch, GuiPatch, PrSyncPatch, Settings, SettingsPatch, TerminalPatch,
+    ThemePreference,
 };
 use agentdeck_core::ws::{Entity, ServerMessage};
 use httpmock::MockServer;
@@ -79,6 +80,15 @@ fn confirm_quit(confirm: bool) -> SettingsPatch {
     }
 }
 
+fn pause_after(posts: u32) -> SettingsPatch {
+    SettingsPatch {
+        channels: Some(ChannelsPatch {
+            pause_after: Some(posts),
+        }),
+        ..SettingsPatch::default()
+    }
+}
+
 async fn patch(daemon: &TestDaemon, body: SettingsPatch) -> Settings {
     let response = daemon
         .client
@@ -117,6 +127,7 @@ mod get_v1_settings {
         assert_eq!(settings.pr_sync.max_age_days, 90);
         assert_eq!(settings.terminal.file_opener, "xdg-open {path}");
         assert!(settings.gui.confirm_quit);
+        assert_eq!(settings.channels.pause_after, 20);
         assert!(settings.overridden_by_env.is_empty());
     }
 
@@ -125,7 +136,7 @@ mod get_v1_settings {
         let dirs = dirs_without_env();
         write_config(
             dirs.path(),
-            "[appearance]\ntheme = \"light\"\n[pr_sync]\nmax_age_days = 14\n[terminal]\nfile_opener = \"code -g {path}:{line}\"\n[gui]\nconfirm_quit = false\n",
+            "[appearance]\ntheme = \"light\"\n[pr_sync]\nmax_age_days = 14\n[terminal]\nfile_opener = \"code -g {path}:{line}\"\n[gui]\nconfirm_quit = false\n[channels]\npause_after = 50\n",
         );
         let daemon = TestDaemon::start_in(dirs).await;
 
@@ -135,6 +146,7 @@ mod get_v1_settings {
         assert_eq!(settings.pr_sync.max_age_days, 14);
         assert_eq!(settings.terminal.file_opener, "code -g {path}:{line}");
         assert!(!settings.gui.confirm_quit);
+        assert_eq!(settings.channels.pause_after, 50);
     }
 
     #[tokio::test]
@@ -303,6 +315,33 @@ mod patch_v1_settings {
         assert_eq!(text, "[gui]\nconfirm_quit = false\n");
         assert!(on.gui.confirm_quit);
         assert!(get(&daemon).await.gui.confirm_quit);
+    }
+
+    #[tokio::test]
+    async fn should_turn_the_channels_pause_off_and_back_200() {
+        let daemon = TestDaemon::start_in(dirs_without_env()).await;
+
+        let off = patch(&daemon, pause_after(0)).await;
+        let text = std::fs::read_to_string(config_file(daemon.root())).expect("config.toml");
+        let on = patch(&daemon, pause_after(20)).await;
+
+        assert_eq!(off.channels.pause_after, 0);
+        assert_eq!(text, "[channels]\npause_after = 0\n");
+        assert_eq!(on.channels.pause_after, 20);
+        assert_eq!(get(&daemon).await.channels.pause_after, 20);
+    }
+
+    #[tokio::test]
+    async fn should_reject_a_pause_that_is_not_a_count_of_posts_and_name_it_400() {
+        let daemon = TestDaemon::start_in(dirs_without_env()).await;
+
+        let (status, body) = patch_raw(&daemon, json!({"channels": {"pause_after": "off"}})).await;
+
+        assert_eq!(status, 400);
+        assert_eq!(body["error_code"], "invalid_setting");
+        let message = body["message"].as_str().expect("a message");
+        assert!(message.starts_with("channels.pause_after "), "{message}");
+        assert_eq!(get(&daemon).await.channels.pause_after, 20);
     }
 
     #[tokio::test]

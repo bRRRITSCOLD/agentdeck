@@ -9,7 +9,7 @@
 //!   them while a sync runs, and lets them out as one alert per PR once it ends, tagged by the
 //!   PR ([`pr_tag`]), or as one "N PRs changed" when more than 3 PRs changed.
 //!
-//! - **Channels:** a channel pausing itself after 20 agent posts in a row (spec §14), once per
+//! - **Channels:** a channel pausing itself after enough agent posts in a row (spec §14), once per
 //!   pause.
 //!
 //! A muted workspace's panes and channels never alert. A PR alert is muted only when every unarchived
@@ -32,7 +32,7 @@ use agentdeck_notify::Notification;
 use gpui::SharedString;
 
 use crate::new_agent::agent_name;
-use crate::overview::{PaneState, Snapshot};
+use crate::overview::{PaneState, Snapshot, agent_posts_in_a_row};
 use crate::pull_requests::PrKey;
 
 /// More PRs than this changing in one sync make one alert.
@@ -143,7 +143,7 @@ pub fn channel_alerts(before: &Snapshot, after: &Snapshot) -> Vec<Alert> {
             Some(Alert {
                 tag: format!("channel:{}", channel.id).into(),
                 title: format!("#{} is paused", channel.name).into(),
-                body: format!("20 agent posts in a row · {}", workspace.name).into(),
+                body: format!("{} · {}", agent_posts_in_a_row(channel), workspace.name).into(),
                 target: Target::Channel {
                     workspace: workspace.id,
                     channel: channel.id,
@@ -520,6 +520,21 @@ mod tests {
                     },
                 }]
             );
+        }
+
+        /// The setting may be another count than 20, and posts it holds came after the pause.
+        #[test]
+        fn should_count_the_posts_that_paused_it() {
+            let why = |agent_posts, held| {
+                let mut after = with_channel(web(), true);
+                (after.channels[0].agent_posts, after.channels[0].held) = (agent_posts, held);
+                channel_alerts(&with_channel(web(), false), &after)[0]
+                    .body
+                    .clone()
+            };
+
+            assert_eq!(why(52, 2), "50 agent posts in a row · web");
+            assert_eq!(why(1, 0), "1 agent post · web");
         }
 
         #[test]

@@ -157,8 +157,8 @@ pub(crate) async fn channel_member_delete(
 
 /// Posts to a channel, as the agent in `pane`, or as the user without one. The post is stored
 /// before this answers, then typed into each other member's pane once its agent is idle or done.
-/// The 20th agent post in a row pauses the channel, which holds the agents' posts after it; the
-/// user's resumes it. Refusals: 400 `invalid_message` (blank, or over 16 KiB) and
+/// As many agent posts in a row as the setting `channels.pause_after` says pause the channel,
+/// which holds the agents' posts after them; the user's resumes it. Refusals: 400 `invalid_message` (blank, or over 16 KiB) and
 /// `unknown_pane`; 409 `not_member`, `listen_only`, `no_agent` (a shell that hosts no agent
 /// now) and `archived` (the channel's Workspace is).
 #[endpoint { method = POST, path = "/v1/channels/{id}/messages" }]
@@ -172,9 +172,10 @@ pub(crate) async fn channel_post(
     let id = path.into_inner().id;
     let NewMessage { text, pane } = body.into_inner();
     check_text(&text)?;
+    let pause_after = context.settings.pause_after();
     let posted = context
         .db
-        .call(move |c| db::channels::post(c, id, pane, &text))
+        .call(move |c| db::channels::post(c, id, pane, &text, pause_after))
         .await?;
     context.events.changed(Entity::Channel, id);
     Ok(HttpResponseCreated(posted))

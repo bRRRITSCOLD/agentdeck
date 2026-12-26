@@ -71,7 +71,7 @@ An agent's Pane that receives a Channel's posts but can't post.
 _Avoid_: Observer, read-only member
 
 **Paused**:
-A Channel that stopped itself after 20 agent posts in a row with none from you. It keeps new posts and delivers them once you resume it.
+A Channel that stopped itself after too many agent posts in a row with none from you: 20, unless the setting says otherwise. It keeps new posts and delivers them once you resume it.
 _Avoid_: Muted, blocked, stopped
 
 **Orchestrator**:
