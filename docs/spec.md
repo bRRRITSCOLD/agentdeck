@@ -626,7 +626,7 @@ v1: §1–§12, the tabs and split-pane layout (Penpot pages "Screens · Main", 
 
 v1.1: **channels** (§14) and the **canvas** (§15) together, since the canvas's lines are the channels (Penpot page "Canvas", [#17](https://github.com/bRRRITSCOLD/agentdeck/issues/17)). §14 and §15 are the contract to build; nothing in them is in v1. Built in this order: channels in the daemon, delivery, the CLI, then the canvas. The issue that builds a part folds what it changes in §2–§12 into those sections.
 
-**Orchestrators**, agents marked as leading others, come last in v1.1. How an agent becomes one and who its workers are is settled in [#487](https://github.com/bRRRITSCOLD/agentdeck/issues/487), not here.
+**Orchestrators** (§16), agents marked as leading others, come last in v1.1, after the canvas.
 
 ## 14. Channels (v1.1)
 
@@ -862,3 +862,54 @@ CREATE TABLE canvas_nodes (          -- where the user, or the GUI for them, put
 - **unit:** the pan and zoom transform and its inverse, hit-testing, edges' ends, free spots, Tidy (no overlaps, the same result twice), which PRs are an agent's, last lines from recorded output; the view over a fake API: which panes get cards, join by drag and by panel, the paused hub, the channel panel (which posts read as held, a post, a refused one, older posts), Focus with 1, 3 and 4 selected; live terminals: which attach and when they detach, that none sends a size, and who gets the keys, the wheel and a click.
 - **integration:** the `canvas` route, the new pane fields and `activity`, with stub agents; a second stream of a pane is told the size the first one gives it.
 - **By hand, each GUI slice:** captures beside Penpot, Dark then Light, and idle CPU with a still canvas of 10 agents.
+
+## 16. Orchestrators (v1.1)
+
+An **orchestrator** is an agent marked as leading others, its **workers**. The mark says on the canvas who leads, and gathers the workers' states on one card, so one glance tells whether any of them needs you. It changes nothing about how an agent runs, gets posts or is stopped.
+
+### Becoming one
+
+- An agent is marked by hand: **Make orchestrator** in its card's `…` and context menu (§15), after Rename agent, and in the pane's `…` menu on the Panes side; **Remove as orchestrator** once it is one. Or with `agentdeck agent orchestrator`, which an agent may run, on itself too. agentdeck never marks one on its own.
+- A Workspace has any number of them, or none.
+- The mark belongs to the pane, as the agent's name does (§14): it stays through restarts, respawns and another agent being hosted there, until it is taken off. A shell that never ran an agent can't have it (`no_agent`).
+
+### Its workers
+
+- A worker is **another agent of the Workspace that shares a channel with it**, where the orchestrator is a `member`, so it can post there. The worker may be a member or a listener: either gets what it posts. An orchestrator that only wants to follow a channel joins it as a listener, and its agents aren't its workers.
+- Another orchestrator is never a worker. Two in one channel don't count each other, and both count the agents there.
+- A worker counts once, however many channels it shares. A shell that hosts no agent now isn't one, though it stays in its channels (§14).
+- Nothing about it is stored. A join, a leave, a role changed, a channel deleted or a mark set changes who the workers are at once.
+
+### What shows
+
+- **Card** (Penpot "Parts" → `AgentCard`, orchestrator): 320px wide, with an `OrchestratorBadge` (a crown and "orchestrator") after the name and, under them, how many of its workers are working and blocked, each left out at 0, as the top bar counts the Workspace's (§15). With none of either it says "3 workers", and with no workers "No workers yet", so the card keeps its height.
+- Its dot, its ring and its time stay its own. A blocked worker shows in the count, in `destructive`, and doesn't make the orchestrator's card look blocked.
+- The badge also follows the name over its live terminal, on the canvas and in Focus, and in its detail panel. The counts are the card's alone.
+- Tidy, edges, the sidebar and the Panes side stay as they are.
+
+### What stays the same
+
+- Posts are delivered as §14 says, to every member alike. The orchestrator's own count towards the 20 that pause a channel, as any agent's do.
+- Alerts and `done` (§7, §11) are per pane, as now. A worker's alert isn't sent to its orchestrator.
+- agentdeck types nothing into an agent it marks. Telling an agent to lead, and how, belongs in what you ask of it or in its CLAUDE.md or AGENTS.md (§9).
+
+### Data, API and CLI
+
+```sql
+ALTER TABLE panes ADD COLUMN orchestrator INTEGER NOT NULL DEFAULT 0;  -- its agent leads others
+```
+
+- Every pane in a response carries `orchestrator`, and `PATCH /v1/panes/{id}` takes `{ name?, orchestrator? }`, at least one of them, all or nothing. A `changed` pane follows. It comes with its own `API_VERSION`; under an older daemon no agent is one and the menu item is left out.
+- The daemon doesn't work out workers. The GUI does, from the panes and channels its canvas already reads.
+
+```
+agentdeck agent orchestrator <pane> [--off]
+```
+
+- It prints `<name> is an orchestrator`, or `<name> isn't an orchestrator` with `--off`, or the pane with `--json`. `agent ls` marks one after its name: `lead (orchestrator)`.
+
+### Testing
+
+- **unit:** who the workers are: a shared channel, none, two shared, the orchestrator listening, a listening worker, a second orchestrator, a shell whose agent left; the card's counts and its two texts without any; the menu's item each way.
+- **integration (daemon):** the mark set, taken off, kept over a restart and a respawn, and refused for a plain shell; the migration.
+- **integration (CLI):** `agent orchestrator` on and off, from inside a pane too, and `agent ls`.
