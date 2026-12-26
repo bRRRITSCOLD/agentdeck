@@ -78,7 +78,7 @@ pub mod types {
         pub members: ::std::vec::Vec<ChannelMember>,
         ///Its name, without a `#`, unique in its Workspace.
         pub name: ::std::string::String,
-        ///Whether it paused itself after 20 of them (spec §14): it holds the agents' posts until the user resumes it or posts.
+        ///Whether it paused itself after as many of them as `channels.pause_after` says (spec §14): it holds the agents' posts until the user resumes it or posts.
         pub paused: bool,
         ///The Workspace it belongs to.
         pub workspace_id: agentdeck_core::WorkspaceId,

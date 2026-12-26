@@ -92,8 +92,8 @@ printf '\033[?2004h\033]0;codex\007'
 /// turns raw mode and bracketed paste on before its idle title, so nothing reaches it
 /// earlier, cooked. A read that is a lone CR is Enter: it submits the prompt, appending it and
 /// a newline to `stdin` in one write, so a test never reads half of it. Any other read, CRs
-/// included, is a paste: it goes into the prompt,
-/// less the paste's brackets, and submits nothing, so text typed with its Enter in one write
+/// included, is a paste: it goes into the prompt, less the paste's brackets, and submits
+/// nothing, so text typed with its Enter in one write
 /// is never submitted (issue #184). A submitted `/exit` ends it as it ends Claude Code and
 /// Codex, handing the terminal back cooked, so a shell it was started from carries on (#183).
 /// Its twin is in `agentdeck/tests/integration/support`.

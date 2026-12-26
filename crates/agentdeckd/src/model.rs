@@ -574,8 +574,8 @@ pub struct Channel {
     pub members: Vec<ChannelMember>,
     /// How many agent posts it had in a row since the user last posted or resumed it.
     pub agent_posts: u32,
-    /// Whether it paused itself after 20 of them (spec §14): it holds the agents' posts until the
-    /// user resumes it or posts.
+    /// Whether it paused itself after as many of them as `channels.pause_after` says (spec §14):
+    /// it holds the agents' posts until the user resumes it or posts.
     pub paused: bool,
     /// How many posts it holds.
     pub held: u32,

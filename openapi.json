@@ -162,7 +162,7 @@
             "type": "string"
           },
           "paused": {
-            "description": "Whether it paused itself after 20 of them (spec §14): it holds the agents' posts until the user resumes it or posts.",
+            "description": "Whether it paused itself after as many of them as `channels.pause_after` says (spec §14): it holds the agents' posts until the user resumes it or posts.",
             "type": "boolean"
           },
           "workspace_id": {
