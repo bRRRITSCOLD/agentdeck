@@ -42,7 +42,7 @@ use gpui::{
     Div, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
     ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement as _, PinchEvent, Pixels, Point, Render, ScrollEvent, SharedString, Styled as _,
-    Subscription, Task, Window, anchored, canvas, deferred, div, point, px, relative,
+    Subscription, Task, Window, anchored, canvas, deferred, div, point, px, relative, size,
 };
 
 use super::agent_panel::AgentPanel;
@@ -232,6 +232,9 @@ struct Before {
     nodes: Vec<(Node, Place)>,
     camera: Option<Camera>,
 }
+
+/// How high the toolbar and the zoom controls are.
+const BAR: Pixels = px(40.);
 
 /// What an Undo that fails says.
 const UNTIDY_FAILED: &str = "Couldn't put the canvas back";
@@ -919,10 +922,8 @@ impl CanvasView {
         if !new.is_empty() {
             self.save(new, Moved::Found, window, cx);
         }
-        if self.camera.is_none()
-            && let Some(all) = around(self.rects())
-        {
-            self.look(Camera::fitting(all, self.bounds.size), cx);
+        if self.camera.is_none() {
+            self.fit(cx);
         }
         if let Some(node) = self.to_reveal
             && self.place(node).is_some()
@@ -1084,8 +1085,14 @@ impl CanvasView {
 
     /// Looks at every node, as Fit does.
     pub fn fit(&mut self, cx: &mut Context<Self>) {
-        if let Some(all) = around(self.rects()) {
-            self.look(Camera::fitting(all, self.bounds.size), cx);
+        let nodes: Vec<Rect> = self.rects().collect();
+        // The minimap and the zoom controls over it.
+        let corner = size(
+            minimap::SIZE.width + space::S4,
+            space::S4 + minimap::SIZE.height + space::S2 + BAR,
+        );
+        if let Some(camera) = Camera::fitting(&nodes, self.bounds.size, corner) {
+            self.look(camera, cx);
         }
     }
 
@@ -2082,6 +2089,7 @@ impl CanvasView {
     /// Penpot `CanvasToolbar` and `ZoomControls`: 40px high with `space.1` around its buttons.
     fn bar(&self, cx: &App) -> Div {
         self.over(cx)
+            .h(BAR)
             .flex()
             .items_center()
             // The stroke takes a pixel of the padding.
@@ -3301,6 +3309,12 @@ pub(super) mod tests {
             let shown = harness.camera(cx).visible(size(px(1200.), px(800.)));
             let all = around(rects.iter().copied().chain([shown]));
             assert_eq!(all, Some(shown));
+            // The controls hide none of them.
+            let controls = cx.debug_bounds("zoom fit").expect("the controls");
+            for card in ["card impl", "card fix", "card docs"] {
+                let card = cx.debug_bounds(card).expect(card);
+                assert!(card.bottom() < controls.top() || card.right() < px(984.));
+            }
             assert_eq!(harness.placed().len(), 4, "saved in one go");
             assert_eq!(harness.toasts(cx), ["Canvas tidied"]);
         }

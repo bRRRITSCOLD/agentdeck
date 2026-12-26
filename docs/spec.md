@@ -803,7 +803,7 @@ CREATE TABLE canvas_nodes (          -- where the user, or the GUI for them, put
 
 ### Moving around
 
-- The wheel or two fingers pan; `ctrl`-wheel or a pinch zooms about the pointer; dragging empty canvas pans. Zoom runs from 20% to 150%. The controls at the bottom right are −, the level, + and **Fit**, which shows every node; a canvas never seen before opens fitted, at 100% at most.
+- The wheel or two fingers pan; `ctrl`-wheel or a pinch zooms about the pointer; dragging empty canvas pans. Zoom runs from 20% to 150%. The controls at the bottom right are −, the level, + and **Fit**, which shows every node, none of them under the controls or the minimap; a canvas never seen before opens fitted, at 100% at most.
 - **Under 80% an agent is a card; from 80% it is its live terminal.** Cards and hubs draw at their normal size, so their text stays readable, and shrink together only once a card would be wider than its node's 600 units.
 - A **minimap** sits under the controls: every node, blocked agents in `destructive`, and the visible area, which can be dragged. A press anywhere else on it looks there. An empty canvas has none.
 - Tab selects the next card or hub, bringing it into view, Shift-Tab the one before, Enter does what a double-click does, Escape clears the selection or gives up a drag.
