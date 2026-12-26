@@ -4,7 +4,9 @@ use std::path::Path;
 
 use std::io::{IsTerminal, Write};
 
-use agentdeck_client::types::{InputWhen, NewLink, NewWorkspace, PaneInput, PanePatch, PrClose};
+use agentdeck_client::types::{
+    InputWhen, NewLink, NewWorkspace, Pane, PaneInput, PanePatch, PrClose,
+};
 use agentdeck_client::{Client, panes};
 use agentdeck_core::{Layout, PaneId, PrRef, RepositoryName, WorkspaceId};
 use anyhow::Context;
@@ -253,6 +255,17 @@ async fn agent_ls(client: &Client, ws: Option<&str>) -> anyhow::Result<Output> {
     Output::new(&listed, render::panes(&listed))
 }
 
+/// Changes pane `id`'s agent with `PATCH /v1/panes/{id}`; the pane as it is then.
+async fn change_pane(client: &Client, id: PaneId, patch: PanePatch) -> anyhow::Result<Pane> {
+    let changed = client.pane_update().id(id).body(patch).send().await;
+    Ok(changed.map_err(ApiError::from)?.into_inner())
+}
+
+/// What `pane`'s agent is called.
+fn agent_name(pane: &Pane) -> &str {
+    pane.name.as_deref().unwrap_or("-")
+}
+
 async fn agent(client: &Client, command: AgentCommand) -> anyhow::Result<Output> {
     match command {
         AgentCommand::Ls { ws } => agent_ls(client, ws.as_deref()).await,
@@ -276,10 +289,23 @@ async fn agent(client: &Client, command: AgentCommand) -> anyhow::Result<Output>
         }
         AgentCommand::Rename { pane, name } => {
             let id = pane_id(client, &pane).await?;
-            let renamed = client.pane_update().id(id).body(PanePatch { name });
-            let pane = renamed.send().await.map_err(ApiError::from)?;
-            let name = pane.name.as_deref().unwrap_or("-");
-            Output::new(&*pane, format!("renamed {id} to {name}\n"))
+            let patch = PanePatch {
+                name: Some(name),
+                orchestrator: None,
+            };
+            let pane = change_pane(client, id, patch).await?;
+            Output::new(&pane, format!("renamed {id} to {}\n", agent_name(&pane)))
+        }
+        AgentCommand::Orchestrator { pane, off } => {
+            let id = pane_id(client, &pane).await?;
+            let patch = PanePatch {
+                name: None,
+                orchestrator: Some(!off),
+            };
+            let pane = change_pane(client, id, patch).await?;
+            let is = if pane.orchestrator { "is" } else { "isn't" };
+            let human = format!("{} {is} an orchestrator\n", agent_name(&pane));
+            Output::new(&pane, human)
         }
         AgentCommand::Stop { pane } => {
             let pane = pane_id(client, &pane).await?;

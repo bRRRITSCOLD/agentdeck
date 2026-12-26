@@ -231,6 +231,62 @@ mod agent_send {
     }
 }
 
+mod agent_orchestrator {
+    use super::*;
+
+    #[test]
+    fn should_mark_an_agent_and_list_it_as_one() {
+        let env = TestEnv::new();
+        env.workspace("web");
+        let pane = env.json(&["agent", "new", "--ws", "web", "--name", "lead"]);
+        let id = text(&pane, "id");
+
+        let marked = env.ok(&["agent", "orchestrator", id]);
+
+        assert_eq!(marked, "lead is an orchestrator\n");
+        let listed = env.ok(&["agent", "ls"]);
+        assert!(listed.contains("  lead (orchestrator)  web  "), "{listed}");
+    }
+
+    #[test]
+    fn should_take_the_mark_off() {
+        let env = TestEnv::new();
+        env.workspace("web");
+        let pane = env.json(&["agent", "new", "--ws", "web", "--name", "lead"]);
+        let id = text(&pane, "id");
+        env.ok(&["agent", "orchestrator", id]);
+
+        let plain = env.ok(&["agent", "orchestrator", id, "--off"]);
+
+        assert_eq!(plain, "lead isn't an orchestrator\n");
+        let listed = env.ok(&["agent", "ls"]);
+        assert!(!listed.contains("(orchestrator)"), "{listed}");
+    }
+
+    #[test]
+    fn should_print_the_pane_as_json() {
+        let env = TestEnv::new();
+        env.workspace("web");
+        let pane = env.json(&["agent", "new", "--ws", "web"]);
+
+        let marked = env.json(&["agent", "orchestrator", text(&pane, "id")]);
+
+        assert_eq!(marked["id"], pane["id"]);
+        assert_eq!(marked["orchestrator"], true);
+    }
+
+    #[test]
+    fn should_fail_for_a_shell_that_never_ran_an_agent() {
+        let env = TestEnv::new();
+        let ws = env.workspace("web");
+        let shell = shell_pane(&env, &ws, "sleep 60");
+
+        let stderr = env.fails(&["agent", "orchestrator", &shell]);
+
+        assert!(stderr.contains("(no_agent)"), "{stderr}");
+    }
+}
+
 mod agent_stop {
     use super::*;
 

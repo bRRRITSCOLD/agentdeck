@@ -465,6 +465,11 @@ pub struct Pane {
     /// it. It stays with the pane until the user changes it; null for a shell that never ran an
     /// agent, and from a daemon before `API_VERSION` 34.
     pub name: Option<String>,
+    /// Whether its agent is marked as an orchestrator, leading the agents it shares a channel
+    /// with (spec §16). It stays with the pane as the name does; false from a daemon before
+    /// `API_VERSION` 38.
+    #[serde(default)]
+    pub orchestrator: bool,
     /// An agent or a shell.
     pub kind: PaneKind,
     /// Which agent, for agent panes.
@@ -554,11 +559,13 @@ pub struct NewPane {
     pub name: Option<String>,
 }
 
-/// `PATCH /v1/panes/{id}`.
+/// `PATCH /v1/panes/{id}`: at least one of its fields. Both change, or neither.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct PanePatch {
     /// The agent's new name, as `POST /v1/panes` takes one.
-    pub name: String,
+    pub name: Option<String>,
+    /// Whether its agent is an orchestrator (spec §16).
+    pub orchestrator: Option<bool>,
 }
 
 /// A named place in a Workspace where its agents and the user post (spec §14).

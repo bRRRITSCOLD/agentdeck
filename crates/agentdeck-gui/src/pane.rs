@@ -614,6 +614,7 @@ pub(crate) mod fixtures {
             hosted_agent: None,
             last_hosted: None,
             last_line: None,
+            orchestrator: false,
             repository: None,
             state_at: None,
             id: id(n),

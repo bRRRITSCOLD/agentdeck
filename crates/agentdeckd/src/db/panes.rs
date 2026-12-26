@@ -7,10 +7,10 @@ use agentdeck_core::{Agent, AgentState, PaneId, TabId, WorkspaceId};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::{DbError, channels, new_id, now, opt_text, text};
-use crate::model::{NewPane, Pane};
+use crate::model::{NewPane, Pane, PanePatch};
 
 const COLUMNS: &str = "id, tab_id, kind, agent, hosted_agent, argv, cwd, folder, session_id, \
-                       state, title, exit_code, created_at, name";
+                       state, title, exit_code, created_at, name, orchestrator";
 
 fn from_row(row: &Row<'_>) -> rusqlite::Result<Pane> {
     let argv: String = row.get("argv")?;
@@ -23,6 +23,7 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<Pane> {
     Ok(Pane {
         id: text(row, "id")?,
         name: row.get("name")?,
+        orchestrator: row.get("orchestrator")?,
         tab_id: text(row, "tab_id")?,
         kind: text(row, "kind")?,
         agent: opt_text(row, "agent")?,
@@ -131,18 +132,19 @@ fn free_name(conn: &Connection, workspace: WorkspaceId, agent: Agent) -> Result<
     Ok(default_agent_name(agent, |name| taken.contains(name)))
 }
 
-/// Renames pane `id`'s agent; `no_agent` for a shell that never ran one. Its own name changes
-/// nothing.
-pub fn rename(conn: &Connection, id: PaneId, name: &str) -> Result<Pane, DbError> {
-    let pane = get(conn, id)?;
-    match pane.name.as_deref() {
-        None => return Err(no_agent(id)),
-        Some(current) if current == name => return Ok(pane),
-        Some(_) => check_free(conn, workspace_of(conn, id)?, name)?,
+/// Renames pane `id`'s agent and marks it as an orchestrator or not, as `patch` says; `no_agent`
+/// for a shell that never ran one. Its own name is free to it.
+pub fn update(conn: &Connection, id: PaneId, patch: &PanePatch) -> Result<Pane, DbError> {
+    let Some(current) = get(conn, id)?.name else {
+        return Err(no_agent(id));
+    };
+    if let Some(name) = patch.name.as_ref().filter(|name| **name != current) {
+        check_free(conn, workspace_of(conn, id)?, name)?;
     }
     conn.execute(
-        "UPDATE panes SET name = ?2 WHERE id = ?1",
-        params![id.to_string(), name],
+        "UPDATE panes SET name = COALESCE(?2, name), orchestrator = COALESCE(?3, orchestrator)
+         WHERE id = ?1",
+        params![id.to_string(), patch.name, patch.orchestrator],
     )?;
     get(conn, id)
 }
