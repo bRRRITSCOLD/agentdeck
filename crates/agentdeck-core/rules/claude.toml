@@ -1,8 +1,8 @@
 # Claude Code's state rules (spec §7). First match wins; every condition a rule names must hold.
 #
 # Source: sessions of Claude Code v2.1.325 recorded at 120×40 with `script/record-pty.py`, in
-# the default inline TUI and in the fullscreen one with a status line; the fixtures are in
-# `tests/fixtures/claude/`. What they show:
+# the default inline TUI and in the fullscreen one with a status line, and v2.1.358's dialogs;
+# the fixtures are in `tests/fixtures/claude/`. What they show:
 # - The OSC 0 title is a state glyph and the session's name: `✳ Claude Code` at a fresh prompt,
 #   then a name Claude Code makes up after the first turn (`✳ Ok`). The glyph is `✳` when idle
 #   and on a permission prompt, and a half-circle spinner (`◐`, `◑`) while working.
@@ -23,6 +23,13 @@ process = ["claude", "node"]
 state = "blocked"
 rows = "bottom:1"
 contains = ["Esc to cancel"]
+
+# The same since v2.1.358, which writes the hints in lower case: `enter to confirm · esc to
+# cancel`, `tab to amend · … · esc to cancel`.
+[[rule]]
+state = "blocked"
+rows = "bottom:1"
+contains = ["esc to cancel"]
 
 # OSC 7501 program status, should Claude Code start sending it unprompted.
 [[rule]]
