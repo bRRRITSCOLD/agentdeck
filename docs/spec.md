@@ -717,7 +717,7 @@ Two agents that answer each other would never stop, so a channel pauses itself:
 - The **20th agent post in a row** is still delivered, and the channel is **paused** after it (`paused_after` is that post).
 - While paused, agents can still post. Those posts are stored and **held**: no member gets them.
 - **Resuming** sets the count to 0 and releases the held posts, in order. The user resumes it from the canvas or with `channel resume`. **A post from the user resumes it too**, and comes after the held ones.
-- The GUI raises one notification per pause (§11 Notifications), tagged `channel:<id>`: "#impl is paused" / "20 agent posts in a row · <workspace>". A click opens the Workspace, on its Canvas side at the hub once there is one (§15). As with panes, a Muted Workspace's channels notify nothing, nor does a pause while that side shows in a focused window; until then nothing shows a pause, so it always notifies.
+- The GUI raises one notification per pause (§11 Notifications), tagged `channel:<id>`: "#impl is paused" / "20 agent posts in a row · <workspace>". A click opens the Workspace on its Canvas side, with the hub selected and in view (§15). As with panes, a Muted Workspace's channels notify nothing, nor does a pause while that side shows in a focused window.
 - The 20 is fixed; there is no setting.
 
 ### API
@@ -778,12 +778,12 @@ The canvas is a Workspace's **third side**: its agents as cards on a plane that 
 
 - **A card per agent:** each agent pane, exited or not, and each shell pane while it hosts an agent. Plain shells stay in Panes.
 - **A hub per channel:** `#`, its name and how many members it has, listeners included.
-- **An edge per membership:** a curve between card and hub, with an arrowhead at both ends for a member and only at the card for a listener. A blocked agent's edges are `destructive`, a selected one's `foreground`. A shell that hosts no agent now has no card, so its membership draws no edge, though the hub still counts it.
+- **An edge per membership:** a curve between card and hub, with an arrowhead at both ends for a member and only at the card for a listener. A blocked agent's edges are `destructive`, a selected one's `foreground`. A shell that hosts no agent now has no card, so its membership draws no edge, though the hub still counts it. An edge leaves the port on the hub's side of the card and meets the hub's facing side, or its top or bottom when the port is over or under it, or nearly so.
 - **Empty:** with no agents and no channels, it says so and offers **New agent**.
 
 ### Places
 
-- A node's place is its top-left corner in canvas units, one unit being a pixel at 100% zoom. An agent takes 600×392 units, the size of its live terminal, whatever is drawn there. A hub is centred on its place.
+- A node's place is its top-left corner in canvas units, one unit being a pixel at 100% zoom. An agent takes 600×392 units, the size of its live terminal, whatever is drawn there. A hub is centred on its place, and is given 240×80 when a free spot is looked for.
 - Its own migration, with the first canvas slice, adds:
 
 ```sql
@@ -804,7 +804,7 @@ CREATE TABLE canvas_nodes (          -- where the user, or the GUI for them, put
 ### Moving around
 
 - The wheel or two fingers pan; `ctrl`-wheel or a pinch zooms about the pointer; dragging empty canvas pans. Zoom runs from 20% to 150%. The controls at the bottom right are −, the level, + and **Fit**, which shows every node; a canvas never seen before opens fitted, at 100% at most.
-- **Under 80% an agent is a card; from 80% it is its live terminal.** Cards and hubs draw at their normal size, so their text stays readable, and shrink only once they would be wider than their node's 600 units.
+- **Under 80% an agent is a card; from 80% it is its live terminal.** Cards and hubs draw at their normal size, so their text stays readable, and shrink together only once a card would be wider than its node's 600 units.
 - A **minimap** sits under the controls: every node, blocked agents in `destructive`, and the visible area, which can be dragged.
 - Tab selects the next card or hub, bringing it into view, Shift-Tab the one before, Enter does what a double-click does, Escape clears the selection or gives up a drag.
 - The plane has a 2px `border` dot every 24 units, twice or four times as far apart when zoomed out, so dots are never less than 24px from each other.
@@ -831,10 +831,10 @@ CREATE TABLE canvas_nodes (          -- where the user, or the GUI for them, put
 
 ### Channels on the canvas
 
-- Each card has a port on its left and right edge. Dragging from one draws a dashed edge; dropping it on a hub joins as a member, or as a listener with Alt held, which the hub's tooltip says ("Join #review as member"). Dropping it on empty canvas opens **New channel** there, that agent its first member. Escape, or a drop on a card, cancels.
-- **+ Channel** opens the same form with nobody in it: a Name, "Agents post with agentdeck send <name>" and, when dragged from an agent, Member or Listener. A refused name shows under the field.
+- Each card has a port on its left and right edge. Dragging from one draws a dashed edge, over any card it crosses; dropping it on a hub joins as a member, or as a listener with Alt held, which the hub's tooltip says ("Join #review as member"). A drop changes the role of an agent already in the channel; one that would change nothing says "Already in #review as member". Dropping it on empty canvas opens **New channel** there, that agent its first member. Escape, or a drop on a card or off the canvas, cancels.
+- **+ Channel** opens the same form with nobody in it: a Name, "Agents post with agentdeck send <name>" and, when dragged from an agent, Member or Listener. A refused name shows under the field. Enter makes the channel; Escape, Cancel or a press outside closes the form. While it is open from a drop, the hub it would make shows there under it, joined by the dashed edge. The channel made is selected: where the edge was dropped, or in the free spot nearest the middle of the view.
 - A hub's menu, from a right-click or the channel panel's `…`, holds **Rename channel** and **Delete channel**, which asks first, since its history goes.
-- A **paused** hub has a `warning` ring and, hung below it so its size and edges stay as they were, "Paused · 3 held" and a **Resume** button. The pause's notification (§14) opens the Canvas with that hub selected, so the channel panel shows what led to it.
+- A **paused** hub has a `warning` ring and, hung below it so its size and edges stay as they were, "Paused · 3 held" ("Paused" with none held) and a **Resume** button, which keep their normal size however small the hub draws, so a channel can always be resumed. The pause's notification (§14) opens the Canvas with that hub selected, so the channel panel shows what led to it.
 - **+ Agent** opens the New agent dialog (§11). The agent gets a tab as ever, and the Canvas stays up with its card selected.
 
 ### Selecting and focusing

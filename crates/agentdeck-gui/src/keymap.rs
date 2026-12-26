@@ -30,6 +30,9 @@ pub const CANVAS: &str = "Canvas";
 /// The key context an open context menu sets.
 pub const CONTEXT_MENU: &str = "ContextMenu";
 
+/// The key context the Canvas's New channel form sets.
+pub const NEW_CHANNEL: &str = "NewChannel";
+
 /// The key context a dialog with no text field sets around itself (New agent, the sign-in
 /// dialog): Enter while the dialog holds the keyboard runs its primary button
 /// ([`ConfirmDialog`]), as Enter in a text field does in the others (spec §11). core-gpui's
@@ -68,13 +71,13 @@ actions!(
         TogglePullRequests,
         /// Shows the Canvas of the workspace shown, or its Panes when it shows already.
         ToggleCanvas,
-        /// Selects the canvas's next card, wrapping to the first.
+        /// Selects the canvas's next card or hub, wrapping to the first.
         NextCard,
-        /// Selects the canvas's previous card, wrapping to the last.
+        /// Selects the canvas's previous card or hub, wrapping to the last.
         PreviousCard,
         /// Does what a double-click on the card selected does.
         OpenCard,
-        /// Selects no card.
+        /// Selects no card and no hub, or gives up a drag.
         ClearSelection,
     ]
 );
@@ -101,6 +104,7 @@ fn bindings(cx: &App) -> Vec<KeyBinding> {
     let terminal = context(TERMINAL);
     let canvas = context(CANVAS);
     let menu = context(CONTEXT_MENU);
+    let new_channel = context(NEW_CHANNEL);
     // Matches at gpui-base's dialog, as deep as its own `enter` (its `Confirm`, which
     // core-gpui's `Dialog` ignores), and is loaded after it, so it wins there.
     let dialog = context(&format!("{DIALOG} > Dialog"));
@@ -178,6 +182,7 @@ fn bindings(cx: &App) -> Vec<KeyBinding> {
             menu.clone(),
         ),
         ("escape".into(), Box::new(Cancel), menu),
+        ("escape".into(), Box::new(Cancel), new_channel),
         ("secondary-shift-c".into(), Box::new(Copy), terminal.clone()),
         (
             "secondary-shift-v".into(),

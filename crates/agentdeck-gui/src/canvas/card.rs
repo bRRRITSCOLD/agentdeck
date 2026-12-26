@@ -12,12 +12,12 @@ use brrritscold_core_gpui_tokens::primitive::{
 use chrono::{DateTime, TimeDelta, Utc};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, Rems,
-    RenderOnce, SharedString, Styled as _, Window, div, point, px, relative,
+    AnyElement, App, Bounds, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    Rems, RenderOnce, SharedString, Size, Styled as _, Window, div, px, relative, size,
 };
 
 use super::camera::Camera;
-use super::places::{AGENT_H, AGENT_W, Place};
+use super::places::{AGENT_W, Place, Rect};
 use crate::count::Count;
 use crate::new_agent::agent_name;
 use crate::pane_header::symbol_runs;
@@ -148,30 +148,31 @@ impl Card {
     }
 }
 
-/// Where a card draws: in the middle of its node, at its normal size, or shrunk to the node's
-/// width once that is less.
+/// Where a card or a hub draws, at its normal size or shrunk. Both shrink together, once a card
+/// would be wider than its node.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Frame {
-    /// Its top left corner, from the view's.
-    pub at: Point<Pixels>,
+    /// Its bounds, from the view's top left corner.
+    pub bounds: Bounds<Pixels>,
     /// Its size against the normal one: 1, or less.
     pub scale: f32,
 }
 
 impl Frame {
-    /// The frame of the card whose node is at `place`, as `camera` shows it.
-    pub fn of(place: Place, camera: Camera) -> Frame {
-        let (width, height) = (
-            (AGENT_W * camera.zoom) as f32,
-            (AGENT_H * camera.zoom) as f32,
-        );
-        let scale = (width / WIDTH).min(1.);
-        let inset = point(
-            px((width - WIDTH * scale) / 2.),
-            px((height - HEIGHT * scale) / 2.),
-        );
+    /// The frame of the card whose node is at `place`, as `camera` shows it: in the middle of
+    /// its node.
+    pub fn card(place: Place, camera: Camera) -> Frame {
+        let middle = Rect::agent(place).middle();
+        Frame::centred(middle, size(px(WIDTH), px(HEIGHT)), camera)
+    }
+
+    /// The frame of what is `normal` big at its normal size, centred on `middle`, as `camera`
+    /// shows it.
+    pub fn centred(middle: Place, normal: Size<Pixels>, camera: Camera) -> Frame {
+        let scale = ((AGENT_W * camera.zoom) as f32 / WIDTH).min(1.);
+        let size = size(normal.width * scale, normal.height * scale);
         Frame {
-            at: camera.to_view(place) + inset,
+            bounds: Bounds::centered_at(camera.to_view(middle), size),
             scale,
         }
     }
@@ -521,7 +522,7 @@ mod tests {
         const PLACE: Place = Place { x: 100., y: 50. };
 
         fn frame(zoom: f64) -> Frame {
-            Frame::of(PLACE, Camera { x: 0., y: 0., zoom })
+            Frame::card(PLACE, Camera { x: 0., y: 0., zoom })
         }
 
         #[test]
@@ -530,8 +531,14 @@ mod tests {
             let frame = frame(0.6);
 
             assert_eq!(frame.scale, 1.);
-            assert!((frame.at.x - px(112.)).abs() < px(0.01), "{:?}", frame.at);
-            assert!((frame.at.y - px(93.1)).abs() < px(0.01), "{:?}", frame.at);
+            assert!(
+                (frame.bounds.origin.x - px(112.)).abs() < px(0.01),
+                "{frame:?}"
+            );
+            assert!(
+                (frame.bounds.origin.y - px(93.1)).abs() < px(0.01),
+                "{frame:?}"
+            );
         }
 
         #[test]
@@ -540,7 +547,10 @@ mod tests {
             let frame = frame(0.2);
 
             assert!((frame.scale - 120. / WIDTH).abs() < 1e-4);
-            assert!((frame.at.x - px(20.)).abs() < px(0.01), "{:?}", frame.at);
+            assert!(
+                (frame.bounds.origin.x - px(20.)).abs() < px(0.01),
+                "{frame:?}"
+            );
         }
     }
 }

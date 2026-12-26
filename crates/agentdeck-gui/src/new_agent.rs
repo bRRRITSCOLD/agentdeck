@@ -30,7 +30,7 @@ use gpui_base::input::InputEvent;
 
 use crate::api::Api;
 use crate::keymap::{self, ConfirmDialog};
-use crate::rename_agent::{refused_name, sentence};
+use crate::rename::{refused_name, sentence};
 use crate::workspace::failed;
 
 actions!(
@@ -580,7 +580,7 @@ mod tests {
             start(&harness, cx);
             assert_eq!(
                 problem(cx).as_deref(),
-                Some("an agent here is already called review")
+                Some("An agent here is already called review.")
             );
             assert!(harness.dialog.read_with(cx, |d, _| d.is_open()));
         }
