@@ -145,7 +145,7 @@ pub struct WorkspaceView {
     pull_requests: Entity<PullRequestsView>,
     _events: Subscription,
     /// Carries out what a card or a hub asks for.
-    _canvas: Subscription,
+    _canvas: [Subscription; 2],
     /// Passes its Pull requests' asks on to the window.
     _pull_requests: [Subscription; 3],
 }
@@ -193,10 +193,17 @@ impl WorkspaceView {
                 cx.emit(ask.clone());
             }),
         ];
-        let canvas = cx.new(|cx| CanvasView::new(workspace, api.clone(), &connection, window, cx));
-        let asked = cx.subscribe_in(&canvas, window, |this, _, request, window, cx| {
-            this.on_canvas_request(request, window, cx);
+        let canvas = cx.new(|cx| {
+            let sender = sender.clone();
+            CanvasView::new(workspace, api.clone(), &connection, sender, window, cx)
         });
+        let asked = [
+            cx.subscribe_in(&canvas, window, |this, _, request, window, cx| {
+                this.on_canvas_request(request, window, cx);
+            }),
+            // One of its live terminals may have the keyboard now, its pane seen with it.
+            cx.observe(&canvas, |_, _, cx| cx.notify()),
+        ];
         let rename = cx.new(|cx| RenameDialog::new(api.clone(), window, cx));
         let delete_channel = cx.new(|_| DeleteChannelDialog::new(api.clone()));
         let mut view = WorkspaceView {
@@ -296,6 +303,14 @@ impl WorkspaceView {
     /// Whether the canvas itself shows: the side it shows, focusing no agent.
     pub fn shows_canvas(&self) -> bool {
         self.side == Side::Canvas && self.in_focus.is_empty()
+    }
+
+    /// Whether the user can see `pane`'s terminal: in the tab shown or in Focus, or on the
+    /// canvas with the keyboard.
+    pub fn shows_pane(&self, pane: PaneId, window: &Window, cx: &App) -> bool {
+        let shown = self.shown();
+        (shown.iter()).any(|shown| shown.read(cx).id() == pane)
+            || self.canvas.read(cx).keyboard(window, cx) == Some(pane)
     }
 
     /// Opens or closes its Canvas's detail panel.
@@ -2401,6 +2416,12 @@ mod tests {
             };
             let tabs = vec![split_tab(1, 0, 7, 8), tab(2, id(1), 1, Some(id(9)))];
             let panes = vec![agent(7, "impl"), shell_pane(8, id(1)), codex];
+            // Zoomed out, so its agents are cards.
+            let out = crate::canvas::Camera {
+                zoom: 0.5,
+                ..Default::default()
+            };
+            cx.update(|cx| gui_state::update(cx, |state| state.set_camera(id(1), Some(out))));
             let (harness, cx) = Harness::open(tabs, panes, cx);
             let node = |pane: u32, y| CanvasNode {
                 pane: Some(id(pane)),
@@ -2762,7 +2783,7 @@ mod tests {
                 let (harness, cx) = open(cx);
                 focus(&harness, &[7], cx);
                 let before = cx.debug_bounds("pane terminal").expect("a terminal");
-                assert!(cx.debug_bounds("blocked ring").is_none());
+                assert!(cx.debug_bounds("pane ring").is_none());
 
                 harness.deliver(
                     ServerMessage::State {
@@ -2773,7 +2794,7 @@ mod tests {
                 );
                 settle(&harness, cx);
 
-                assert!(cx.debug_bounds("blocked ring").is_some());
+                assert!(cx.debug_bounds("pane ring").is_some());
                 assert_eq!(cx.debug_bounds("pane terminal"), Some(before));
             }
         }

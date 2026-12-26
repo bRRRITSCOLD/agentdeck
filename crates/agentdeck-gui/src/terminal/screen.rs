@@ -119,6 +119,9 @@ pub struct Preedit {
 pub struct Frame {
     /// The visible lines, top to bottom.
     pub lines: Vec<FrameLine>,
+    /// How many of the lines are in use: down to the last that holds anything or the cursor,
+    /// or all of them while the scrollback shows, so a line scrolled past moves nothing else.
+    pub rows: usize,
     /// A cursor to draw over its cell; `None` when hidden, scrolled away or a filled block.
     pub cursor: Option<Cursor>,
     /// What an input method is composing, if anything.
@@ -537,8 +540,17 @@ impl Screen {
         if let Some(done) = current {
             lines[done] = builder.finish();
         }
+        let rows = match offset {
+            0 => {
+                let last = lines.iter().rposition(|line| *line != FrameLine::default());
+                let cursor = cursor_at.map(|(line, _)| line);
+                last.max(cursor).map_or(0, |line| line + 1)
+            }
+            _ => lines.len(),
+        };
         Frame {
             lines,
+            rows,
             cursor,
             preedit: None,
         }
@@ -1127,6 +1139,27 @@ mod tests {
                     },
                 ]
             );
+        }
+
+        #[test]
+        fn should_count_the_rows_down_to_the_last_in_use() {
+            let hidden = b"one\r\n\r\nthree\r\n\x1b[?25l";
+            assert_eq!(frame(hidden).rows, 3);
+            // The cursor is on the row after.
+            assert_eq!(frame(b"one\r\n\r\nthree\r\n").rows, 4);
+            assert_eq!(frame(b"\x1b[?25l").rows, 0);
+        }
+
+        #[test]
+        fn should_count_every_row_while_the_scrollback_shows() {
+            let lines: Vec<String> = (0..40).map(|n| format!("{n}\r\n")).collect();
+            let mut screen = screen(format!("{}\x1b[H\x1b[J\x1b[?25l", lines.concat()).as_bytes());
+            assert_eq!(screen.frame(&palette(), true, None).rows, 0);
+
+            screen.scroll(1);
+
+            let rows = usize::from(screen.size().rows);
+            assert_eq!(screen.frame(&palette(), true, None).rows, rows);
         }
 
         #[test]

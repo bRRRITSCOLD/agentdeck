@@ -11,13 +11,13 @@ pub const AGENT_H: f64 = 392.;
 
 /// The room a channel's hub is given among the other nodes: a short name's at the usual zooms.
 /// A hub draws at its normal size, so what it covers depends on its name and the zoom.
-const HUB_W: f64 = 240.;
+pub const HUB_W: f64 = 240.;
 
 /// Its height.
-const HUB_H: f64 = 80.;
+pub const HUB_H: f64 = 80.;
 
 /// The room a node placed for the user keeps from the others.
-const GAP: f64 = 40.;
+pub const GAP: f64 = 40.;
 
 /// What has a place on a canvas.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -115,6 +115,12 @@ impl Rect {
             x: self.x + self.w / 2.,
             y: self.y + self.h / 2.,
         }
+    }
+
+    /// Whether `place` is in it.
+    pub fn contains(self, place: Place) -> bool {
+        let across = (self.x..=self.x + self.w).contains(&place.x);
+        across && (self.y..=self.y + self.h).contains(&place.y)
     }
 
     /// Whether the two overlap; sharing an edge isn't overlapping.

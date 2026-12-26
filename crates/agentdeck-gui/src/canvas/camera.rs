@@ -12,6 +12,9 @@ pub const ZOOM_MIN: f64 = 0.2;
 /// The most it zooms to, 150%.
 pub const ZOOM_MAX: f64 = 1.5;
 
+/// The least zoom, in percent as the controls show it, an agent is its live terminal at.
+const LIVE_FROM: f64 = 80.;
+
 /// How much one press of − or + zooms by: ten percent, to the next multiple of it.
 const ZOOM_STEP: f64 = 0.1;
 
@@ -114,6 +117,21 @@ impl Camera {
     /// The level, as the controls show it: `60%`.
     pub fn level(self) -> String {
         format!("{:.0}%", self.zoom * 100.)
+    }
+
+    /// Whether an agent is its live terminal, not a card: once the level reads 80%.
+    pub fn live(self) -> bool {
+        (self.zoom * 100.).round() >= LIVE_FROM
+    }
+
+    /// Looking at `middle` from the middle of a view of `view`.
+    pub fn centred_on(self, middle: Place, view: Size<Pixels>) -> Camera {
+        let shown = self.visible(view);
+        Camera {
+            x: middle.x - shown.w / 2.,
+            y: middle.y - shown.h / 2.,
+            ..self
+        }
     }
 
     /// Looking at all of `around` from the middle of a view of `view`, at 100% at most.
@@ -271,6 +289,33 @@ mod tests {
             };
 
             assert_eq!(camera.level(), "43%");
+        }
+    }
+
+    mod live {
+        use super::*;
+
+        #[test]
+        fn should_show_live_terminals_once_the_level_reads_80_percent() {
+            for (zoom, live) in [(0.7, false), (0.794, false), (0.796, true), (0.8, true)] {
+                let camera = Camera { zoom, ..HALF };
+                assert_eq!(camera.live(), live, "{}", camera.level());
+            }
+            assert!(Camera { zoom: 0.7, ..HALF }.step_in() >= 0.8);
+        }
+    }
+
+    mod centred_on {
+        use super::*;
+
+        #[test]
+        fn should_put_the_place_in_the_middle_of_the_view() {
+            let (view, middle) = (size(px(400.), px(200.)), Place { x: 300., y: 150. });
+
+            let camera = HALF.centred_on(middle, view);
+
+            assert_eq!(camera.to_view(middle), point(px(200.), px(100.)));
+            assert_eq!(camera.zoom, HALF.zoom);
         }
     }
 

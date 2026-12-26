@@ -20,7 +20,7 @@ use super::camera::Camera;
 use super::places::{AGENT_W, Place, Rect};
 use crate::count::Count;
 use crate::new_agent::agent_name;
-use crate::pane_header::symbol_runs;
+use crate::pane_header::{HEIGHT as HEADER, symbol_runs};
 use crate::state_dot;
 
 /// A card's width at its normal size. Raw in Penpot too: no sizing token is 256px.
@@ -148,14 +148,17 @@ impl Card {
     }
 }
 
-/// Where a card or a hub draws, at its normal size or shrunk. Both shrink together, once a card
-/// would be wider than its node.
+/// Where a card, a live terminal or a hub draws, at its normal size or shrunk. Cards and hubs
+/// shrink together, once a card would be wider than its node.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Frame {
     /// Its bounds, from the view's top left corner.
     pub bounds: Bounds<Pixels>,
     /// Its size against the normal one: 1, or less.
     pub scale: f32,
+    /// The part of it an agent's ports are level with the middle of: all of a card, and a live
+    /// terminal's header.
+    pub ports: Bounds<Pixels>,
 }
 
 impl Frame {
@@ -166,14 +169,29 @@ impl Frame {
         Frame::centred(middle, size(px(WIDTH), px(HEIGHT)), camera)
     }
 
+    /// The frame of the live terminal whose node is at `place`, as `camera` shows it: all of
+    /// its node, under a header of the normal size.
+    pub fn live(place: Place, camera: Camera) -> Frame {
+        let node = Rect::agent(place);
+        let across = |units: f64| px((units * camera.zoom) as f32);
+        let bounds = Bounds::new(camera.to_view(place), size(across(node.w), across(node.h)));
+        Frame {
+            bounds,
+            scale: 1.,
+            ports: Bounds::new(bounds.origin, size(bounds.size.width, HEADER)),
+        }
+    }
+
     /// The frame of what is `normal` big at its normal size, centred on `middle`, as `camera`
     /// shows it.
     pub fn centred(middle: Place, normal: Size<Pixels>, camera: Camera) -> Frame {
         let scale = ((AGENT_W * camera.zoom) as f32 / WIDTH).min(1.);
         let size = size(normal.width * scale, normal.height * scale);
+        let bounds = Bounds::centered_at(camera.to_view(middle), size);
         Frame {
-            bounds: Bounds::centered_at(camera.to_view(middle), size),
+            bounds,
             scale,
+            ports: bounds,
         }
     }
 }
@@ -539,6 +557,23 @@ mod tests {
                 (frame.bounds.origin.y - px(93.1)).abs() < px(0.01),
                 "{frame:?}"
             );
+        }
+
+        #[test]
+        fn should_draw_a_live_terminal_over_all_of_its_node() {
+            let frame = Frame::live(
+                PLACE,
+                Camera {
+                    x: 0.,
+                    y: 0.,
+                    zoom: 1.5,
+                },
+            );
+
+            assert_eq!(frame.bounds.origin, gpui::point(px(150.), px(75.)));
+            assert_eq!(frame.bounds.size, size(px(900.), px(588.)));
+            // Its ports are level with its header, which keeps its size.
+            assert_eq!(frame.ports.center().y, px(75. + 18.));
         }
 
         #[test]

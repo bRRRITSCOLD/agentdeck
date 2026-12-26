@@ -6,12 +6,15 @@ use brrritscold_core_gpui::{ActiveTheme as _, Badge, BadgeVariant, DropdownMenu,
 use brrritscold_core_gpui_tokens::primitive::{font_size, font_weight, space};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce,
-    SharedString, Styled as _, Window, div,
+    AnyElement, App, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels,
+    RenderOnce, SharedString, Styled as _, Window, div,
 };
 
 use crate::state_dot;
 use crate::terminal::SYMBOL_FAMILIES;
+
+/// Its height, raw in Penpot too: `space.9`.
+pub const HEIGHT: Pixels = space::S9;
 
 /// A stretch of a title, and whether it is symbols to set in the symbol font.
 type Run<'a> = (&'a str, bool);
@@ -164,7 +167,7 @@ impl RenderOnce for PaneHeader {
         // pane's corners clip it there; GPUI doesn't clip to a radius, so it rounds its own top.
         div()
             .flex_none()
-            .h(space::S9)
+            .h(HEIGHT)
             .flex()
             .items_center()
             .gap(space::S2)
@@ -213,7 +216,14 @@ impl RenderOnce for PaneHeader {
                 )
             })
             .when_some(self.menu, |header, menu| {
-                header.child(div().flex_none().child(menu))
+                header.child(
+                    div()
+                        .debug_selector(|| "pane menu".into())
+                        .flex_none()
+                        // A press on it isn't one on the header, which drags on a canvas.
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(menu),
+                )
             })
     }
 }

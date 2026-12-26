@@ -8,13 +8,16 @@ mod channel_panel;
 mod edge;
 mod grid;
 mod hub;
+mod live;
 mod menu;
 mod message_box;
+mod minimap;
 mod new_channel;
 mod panel;
 mod places;
 mod posts;
 mod selection;
+mod tidy;
 mod view;
 
 pub use camera::Camera;

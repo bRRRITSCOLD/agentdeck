@@ -309,6 +309,33 @@ mod get_v1_ws {
             stty_size(&mut primary, &mut screen, "30 100", 1).await;
         }
 
+        /// As the GUI's canvas, which shows a pane's own grid beside the terminal that sizes it.
+        #[tokio::test]
+        async fn should_tell_a_clients_other_stream_of_the_same_pane() {
+            let daemon = TestDaemon::start().await;
+            let place = Place::new(&daemon).await;
+            let pane = place.spawn(&daemon.client, &["sh"]).await;
+            let mut ws = Ws::connect(&daemon).await;
+            ws.attach(pane.id, 1).await;
+            ws.attach(pane.id, 7).await;
+
+            let (cols, rows) = (100, 30);
+            ws.send(ClientMessage::Primary { channel: 1 }).await;
+            ws.send(ClientMessage::Resize {
+                channel: 1,
+                cols,
+                rows,
+            })
+            .await;
+
+            ws.expect(ServerMessage::Resize {
+                channel: 7,
+                cols,
+                rows,
+            })
+            .await;
+        }
+
         #[tokio::test]
         async fn should_refuse_a_resize_from_a_client_that_is_not_primary() {
             let daemon = TestDaemon::start().await;

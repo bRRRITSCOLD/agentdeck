@@ -21,6 +21,10 @@ use alacritty_terminal::vte::ansi::CursorShape;
 /// Line height as a multiple of the font size. Raw in Penpot too: no line-height token is 1.2.
 const LINE_HEIGHT: f32 = 1.2;
 
+/// Zoomed text takes the nearest font size of these, this far apart: a zoom passes through any
+/// number, and each new size is drawn and kept glyph by glyph.
+const ZOOM_SIZES: f32 = 0.5;
+
 /// The symbol fonts the terminal falls back to, in order (see `assets/fonts/README.md`).
 pub const SYMBOL_FAMILIES: [&str; 2] = ["Noto Sans Symbols 2", "Noto Sans Symbols"];
 
@@ -66,9 +70,13 @@ pub struct Metrics {
 }
 
 impl Metrics {
-    /// The cell `font()` makes at `font-size.sm` in `window`.
-    pub fn measure(window: &Window) -> Self {
-        let font_size = font_size::SM.to_pixels(window.rem_size());
+    /// The cell `font()` makes at `font-size.sm` in `window`, `zoom` times that size.
+    pub fn measure(window: &Window, zoom: f32) -> Self {
+        let normal = font_size::SM.to_pixels(window.rem_size());
+        let font_size = match zoom == 1. {
+            true => normal,
+            false => px((f32::from(normal) * zoom / ZOOM_SIZES).round() * ZOOM_SIZES),
+        };
         let text = window.text_system();
         let font_id = text.resolve_font(&font());
         let width = text
@@ -97,8 +105,61 @@ pub struct Layout {
     pub origin: Point<Pixels>,
     /// One cell.
     pub cell: Size<Pixels>,
-    /// The grid that fits.
+    /// The grid laid out: the one that fits, or the pane's own.
     pub grid: GridSize,
+    /// The part of the window it shows in, which may cut the grid off.
+    pub shown: Bounds<Pixels>,
+}
+
+/// How a grid is laid out in the space there is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Fit {
+    /// From the top left, as many cells as fit: the pane is asked to take that size.
+    Filled,
+    /// The pane's own grid, whatever fits, its text `zoom` times the normal size (spec §15).
+    /// Its last row in use is at the bottom and its top cut off, or it starts at the top when
+    /// all the rows in use fit. The right is cut off either way.
+    Shown {
+        /// The pane's grid.
+        grid: GridSize,
+        /// The text's size against the normal one.
+        zoom: f32,
+    },
+}
+
+impl Fit {
+    /// The cells it draws in `window`.
+    pub fn metrics(self, window: &Window) -> Metrics {
+        match self {
+            Fit::Filled => Metrics::measure(window, 1.),
+            Fit::Shown { zoom, .. } => Metrics::measure(window, zoom),
+        }
+    }
+
+    /// Where a grid with its first `rows` in use goes in `space`, its cells as `metrics` has
+    /// them, `shown` being the part of the window that isn't cut off.
+    fn layout(
+        self,
+        rows: usize,
+        space: Bounds<Pixels>,
+        metrics: Metrics,
+        shown: Bounds<Pixels>,
+    ) -> Layout {
+        let cell = metrics.cell;
+        let (origin, grid) = match self {
+            Fit::Filled => (space.origin, metrics.grid(space.size)),
+            Fit::Shown { grid, .. } => {
+                let over = cell.height * rows as f32 - space.size.height;
+                (space.origin - point(px(0.), over.max(px(0.))), grid)
+            }
+        };
+        Layout {
+            origin,
+            cell,
+            grid,
+            shown,
+        }
+    }
 }
 
 impl Layout {
@@ -124,13 +185,13 @@ impl Layout {
         Hit { line, col, side }
     }
 
-    /// Whether `position` is over a cell of the grid, not the padding around it.
+    /// Whether `position` is over a cell of the grid that shows, not the padding around it.
     pub fn covers(&self, position: Point<Pixels>) -> bool {
         let size = size(
             self.cell.width * f32::from(self.grid.cols),
             self.cell.height * f32::from(self.grid.rows),
         );
-        Bounds::new(self.origin, size).contains(&position)
+        Bounds::new(self.origin, size).contains(&position) && self.shown.contains(&position)
     }
 }
 
@@ -144,27 +205,25 @@ pub enum Pointer {
     Released(MouseUpEvent),
 }
 
-/// Paints `frame` over `background`, filling its parent. Each layout reports where the grid
-/// sits and the grid that fits to `on_layout`, before painting; every drag and button release
+/// Paints `frame` over `background`, filling its parent, laid out as `fit` has it. Each layout
+/// reports where the grid sits to `on_layout`, before painting; every drag and button release
 /// in the window goes to `on_pointer`.
 pub fn terminal(
     frame: Frame,
+    fit: Fit,
     background: Hsla,
     on_layout: impl Fn(Layout, &mut Window, &mut App) + 'static,
     on_pointer: impl Fn(Pointer, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
+    let rows = frame.rows;
     canvas(
         move |bounds, window, cx| {
-            let metrics = Metrics::measure(window);
-            let layout = Layout {
-                origin: bounds.origin,
-                cell: metrics.cell,
-                grid: metrics.grid(bounds.size),
-            };
+            let metrics = fit.metrics(window);
+            let layout = fit.layout(rows, bounds, metrics, window.content_mask().bounds);
             on_layout(layout, window, cx);
-            metrics
+            (metrics, layout)
         },
-        move |bounds, metrics, window, cx| {
+        move |bounds, (metrics, layout), window, cx| {
             // Window-wide, not on a hitbox, so the drag isn't lost when the pointer leaves.
             let on_pointer = Rc::new(on_pointer);
             let dragged = on_pointer.clone();
@@ -179,19 +238,28 @@ pub fn terminal(
                 }
             });
             window.paint_quad(fill(bounds, background));
-            paint(&frame, bounds.origin, metrics, window, cx);
+            paint(&frame, layout, metrics, window, cx);
         },
     )
     .size_full()
 }
 
-fn paint(frame: &Frame, origin: Point<Pixels>, m: Metrics, window: &mut Window, cx: &mut App) {
-    let cell = m.cell;
+fn paint(frame: &Frame, layout: Layout, m: Metrics, window: &mut Window, cx: &mut App) {
+    let Layout {
+        origin,
+        cell,
+        shown,
+        ..
+    } = layout;
     let at = |line: usize, col: usize| {
         origin + point(cell.width * col as f32, cell.height * line as f32)
     };
     let base = font();
     for (line, row) in frame.lines.iter().enumerate() {
+        let top = at(line, 0).y;
+        if top + cell.height <= shown.top() || top >= shown.bottom() {
+            continue;
+        }
         for bg in &row.backgrounds {
             let bounds = Bounds::new(
                 at(line, bg.col),
@@ -328,6 +396,16 @@ mod tests {
                 width: px(8.),
                 height: px(16.),
             },
+            shown: Bounds {
+                origin: Point {
+                    x: px(0.),
+                    y: px(0.),
+                },
+                size: Size {
+                    width: px(500.),
+                    height: px(500.),
+                },
+            },
             grid: GridSize { cols: 10, rows: 4 },
         };
 
@@ -376,9 +454,67 @@ mod tests {
         }
 
         #[test]
+        fn should_not_cover_cells_that_are_cut_off() {
+            let mut cut = LAYOUT;
+            cut.shown = Bounds::new(point(px(0.), px(70.)), size(px(150.), px(500.)));
+
+            assert!(cut.covers(point(px(110.), px(71.))));
+            assert!(!cut.covers(point(px(110.), px(69.))));
+            assert!(!cut.covers(point(px(151.), px(71.))));
+        }
+
+        #[test]
         fn should_not_cover_the_padding_around_the_grid() {
             for (x, y) in [(99., 60.), (110., 49.), (180., 60.), (110., 114.)] {
                 assert!(!LAYOUT.covers(point(px(x), px(y))), "({x}, {y})");
+            }
+        }
+    }
+
+    mod fit {
+        use super::*;
+
+        const METRICS: Metrics = Metrics {
+            font_size: px(14.),
+            cell: Size {
+                width: px(8.),
+                height: px(16.),
+            },
+        };
+
+        /// Room for 20 × 10 cells at (100, 50).
+        fn space() -> Bounds<Pixels> {
+            Bounds::new(point(px(100.), px(50.)), size(px(160.), px(160.)))
+        }
+
+        /// Where a 80 × 24 pane with `rows` in use goes there.
+        fn shown(rows: usize) -> Layout {
+            let grid = GridSize { cols: 80, rows: 24 };
+            Fit::Shown { grid, zoom: 1. }.layout(rows, space(), METRICS, space())
+        }
+
+        #[test]
+        fn should_fill_the_space_with_whole_cells() {
+            let layout = Fit::Filled.layout(24, space(), METRICS, space());
+
+            assert_eq!(layout.origin, space().origin);
+            assert_eq!(layout.grid, GridSize { cols: 20, rows: 10 });
+        }
+
+        #[test]
+        fn should_put_the_last_row_in_use_at_the_bottom_of_a_grid_that_is_cut_off() {
+            let layout = shown(18);
+
+            assert_eq!(layout.grid, GridSize { cols: 80, rows: 24 });
+            let bottom = layout.origin.y + layout.cell.height * 18.;
+            assert_eq!(bottom, space().bottom());
+            assert_eq!(layout.origin.x, space().left());
+        }
+
+        #[test]
+        fn should_start_at_the_top_when_every_row_in_use_fits() {
+            for rows in [0, 3, 10] {
+                assert_eq!(shown(rows).origin, space().origin, "{rows}");
             }
         }
     }
