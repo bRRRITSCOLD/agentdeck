@@ -1,8 +1,8 @@
 //! The GUI's own state, kept across restarts in `$XDG_STATE_HOME/agentdeck/gui.json`, beside
 //! `window.json` (spec §11): GUI-only, never the daemon's. It holds which Repository groups
 //! are collapsed, per view (the Pull requests view, and each Workspace's Pull requests), whether
-//! Show finished is on, the side each Workspace last showed, and the Suggestions dismissed for
-//! each Workspace: told Not now, or unlinked in the GUI.
+//! Show finished is on, the side each Workspace last showed, how far its Canvas is panned and
+//! zoomed, and the Suggestions dismissed for each Workspace: told Not now, or unlinked in the GUI.
 //!
 //! Every field is optional in the file, and a field the GUI doesn't know is skipped, so a later
 //! version adds its own without breaking an older file, and an older GUI reads a newer file. A
@@ -23,11 +23,13 @@ use agentdeck_core::{RepositoryId, WorkspaceId};
 use gpui::{App, Global};
 use serde::{Deserialize, Serialize};
 
+use crate::canvas::Camera;
+
 /// The file's name in the GUI's state dir.
 pub const FILE: &str = "gui.json";
 
 /// What the GUI remembers of itself.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GuiState {
     /// The Repository groups collapsed, per view.
@@ -37,16 +39,20 @@ pub struct GuiState {
     pub show_finished: bool,
     /// The side each Workspace showed last; a Workspace not named here opens on its Panes.
     pub last_side: BTreeMap<WorkspaceId, Side>,
+    /// Where each Workspace's Canvas is looked at from; one not named here was never looked at.
+    pub canvas: BTreeMap<WorkspaceId, Camera>,
     /// The Repositories each Workspace's Suggestions leave out, by GitHub's id: told Not now,
     /// or unlinked in the GUI. Forgotten only with the Workspace; the picker's Suggested
     /// section ignores them.
     pub dismissed: BTreeMap<WorkspaceId, BTreeSet<RepositoryId>>,
 }
 
-/// A Workspace's two sides, switched in its top bar (spec §11).
+/// A Workspace's sides, switched in its top bar (spec §11).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Side {
+    /// Its Canvas: its agents as cards (spec §15).
+    Canvas,
     /// Its Panes: tabs of split terminals.
     #[default]
     Panes,
@@ -55,11 +61,12 @@ pub enum Side {
 }
 
 impl Side {
-    /// The other side.
-    pub fn other(self) -> Side {
-        match self {
-            Side::Panes => Side::PullRequests,
-            Side::PullRequests => Side::Panes,
+    /// The side `side`'s shortcut shows from this one: `side`, or the Panes when it is showing
+    /// already.
+    pub fn toggled(self, side: Side) -> Side {
+        match self == side {
+            true => Side::Panes,
+            false => side,
         }
     }
 }
@@ -74,7 +81,20 @@ impl GuiState {
     pub fn set_side(&mut self, workspace: WorkspaceId, side: Side) {
         match side {
             Side::Panes => self.last_side.remove(&workspace),
-            Side::PullRequests => self.last_side.insert(workspace, side),
+            Side::Canvas | Side::PullRequests => self.last_side.insert(workspace, side),
+        };
+    }
+
+    /// Where `workspace`'s Canvas is looked at from; `None` for one never looked at.
+    pub fn camera(&self, workspace: WorkspaceId) -> Option<Camera> {
+        self.canvas.get(&workspace).copied().map(Camera::held)
+    }
+
+    /// Remembers `camera` as where `workspace`'s Canvas is looked at from.
+    pub fn set_camera(&mut self, workspace: WorkspaceId, camera: Option<Camera>) {
+        match camera {
+            Some(camera) => self.canvas.insert(workspace, camera),
+            None => self.canvas.remove(&workspace),
         };
     }
 
@@ -96,13 +116,17 @@ impl GuiState {
         let sides = self.last_side.keys();
         let collapsed = self.collapsed.workspaces.keys();
         let dismissed = self.dismissed.keys();
-        sides.chain(collapsed).chain(dismissed).copied().collect()
+        let canvases = self.canvas.keys();
+        (sides.chain(collapsed).chain(dismissed).chain(canvases))
+            .copied()
+            .collect()
     }
 
-    /// Forgets all it remembers of `workspace`: its side, its collapsed groups and its
-    /// dismissed Suggestions.
+    /// Forgets all it remembers of `workspace`: its side, its Canvas's pan and zoom, its
+    /// collapsed groups and its dismissed Suggestions.
     pub fn forget_workspace(&mut self, workspace: WorkspaceId) {
         self.last_side.remove(&workspace);
+        self.canvas.remove(&workspace);
         self.collapsed.workspaces.remove(&workspace);
         self.dismissed.remove(&workspace);
     }
@@ -345,6 +369,16 @@ mod tests {
         }
 
         #[test]
+        fn should_show_a_side_by_its_shortcut_and_the_panes_again() {
+            for side in [Side::Canvas, Side::PullRequests] {
+                assert_eq!(Side::Panes.toggled(side), side);
+                assert_eq!(side.toggled(side), Side::Panes);
+            }
+            assert_eq!(Side::Canvas.toggled(Side::PullRequests), Side::PullRequests);
+            assert_eq!(Side::PullRequests.toggled(Side::Canvas), Side::Canvas);
+        }
+
+        #[test]
         fn should_write_the_side_by_name() {
             let mut state = GuiState::default();
             state.set_side(ws(1), Side::PullRequests);
@@ -356,6 +390,44 @@ mod tests {
                 "{json}"
             );
             assert_eq!(parse(&json), state);
+            state.set_side(ws(1), Side::Canvas);
+            let json = serde_json::to_string(&state).unwrap();
+            assert!(json.contains(r#""canvas"}"#), "{json}");
+            assert_eq!(parse(&json), state);
+        }
+    }
+
+    mod camera {
+        use super::*;
+
+        const LEFT: Camera = Camera {
+            x: -120.5,
+            y: 40.,
+            zoom: 0.6,
+        };
+
+        #[test]
+        fn should_remember_each_canvas_apart_until_its_workspace_goes() {
+            let mut state = GuiState::default();
+
+            state.set_camera(ws(1), Some(LEFT));
+
+            assert_eq!(state.camera(ws(1)), Some(LEFT));
+            assert_eq!(state.camera(ws(2)), None);
+            let json = serde_json::to_string(&state).unwrap();
+            assert_eq!(parse(&json), state);
+            assert_eq!(state.workspaces(), BTreeSet::from([ws(1)]));
+            state.forget_workspace(ws(1));
+            assert_eq!(state, GuiState::default());
+        }
+
+        #[test]
+        fn should_hold_a_zoom_no_canvas_has() {
+            let mut state = GuiState::default();
+
+            state.set_camera(ws(1), Some(Camera { zoom: 0., ..LEFT }));
+
+            assert!(state.camera(ws(1)).unwrap().zoom > 0.);
         }
     }
 

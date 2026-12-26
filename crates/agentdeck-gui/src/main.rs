@@ -4,6 +4,7 @@
 //! daemon, starting `agentdeckd` when nothing answers (spec §2).
 
 mod api;
+mod canvas;
 mod close_prs;
 mod connection;
 mod count;
@@ -28,6 +29,7 @@ mod pane_header;
 mod pr_table;
 mod pull_requests;
 mod quit;
+mod rename_agent;
 mod rereads;
 mod runtime;
 mod scrollbar;

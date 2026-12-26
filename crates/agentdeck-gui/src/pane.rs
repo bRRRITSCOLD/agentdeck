@@ -37,6 +37,7 @@ use gpui::{
     Subscription, Window, div,
 };
 
+use crate::canvas::card_agent;
 use crate::connection::{Connection, DaemonEvent};
 use crate::new_agent::agent_name;
 use crate::pane_header::PaneHeader;
@@ -175,6 +176,8 @@ pub enum PaneRequest {
     OpenShell,
     /// Copy its id, for `agentdeck agent send <pane>` and the like: every pane.
     CopyId,
+    /// Name its agent something else: a pane with an agent only.
+    Rename,
     /// Type the resume command of the agent it hosted last into its shell: a shell pane's
     /// hosted agent exited strip ([`hosted_exit`]).
     ResumeHosted,
@@ -195,10 +198,10 @@ pub fn header_actions(pane: &Pane) -> Vec<(&'static str, PaneRequest)> {
     ]
 }
 
-/// The menu items before the separator and Close pane for every pane: the splits, then Copy
-/// pane id.
-pub fn menu_items() -> Vec<(&'static str, IconName, PaneRequest)> {
-    vec![
+/// The menu items before the separator and Close pane: the splits, Rename agent for a pane
+/// with an agent, exited or not, and Copy pane id.
+pub fn menu_items(pane: &Pane) -> Vec<(&'static str, IconName, PaneRequest)> {
+    let mut items = vec![
         (
             "Split right",
             IconName::Columns2,
@@ -209,8 +212,12 @@ pub fn menu_items() -> Vec<(&'static str, IconName, PaneRequest)> {
             IconName::Rows2,
             PaneRequest::Split(SplitDirection::Vertical),
         ),
-        ("Copy pane id", IconName::Copy, PaneRequest::CopyId),
-    ]
+    ];
+    if card_agent(pane).is_some() {
+        items.push(("Rename agent", IconName::Pencil, PaneRequest::Rename));
+    }
+    items.push(("Copy pane id", IconName::Copy, PaneRequest::CopyId));
+    items
 }
 
 /// A pane: header, rule, terminal.
@@ -421,7 +428,7 @@ impl PaneView {
                     .icon(IconName::Ellipsis),
             )
             .content(
-                (menu_items().into_iter())
+                (menu_items(&self.pane).into_iter())
                     .fold(
                         DropdownMenuContent::new(),
                         |content, (label, icon, request)| content.item(item(label, icon, request)),
@@ -569,14 +576,33 @@ mod tests {
     mod menu_items {
         use super::*;
 
+        fn labels(pane: &Pane) -> Vec<&'static str> {
+            (menu_items(pane).into_iter())
+                .map(|(label, ..)| label)
+                .collect()
+        }
+
         #[test]
         fn should_offer_the_splits_then_copy_pane_id() {
-            let labels: Vec<_> = (menu_items().into_iter())
-                .map(|(label, ..)| label)
-                .collect();
+            let shell = shell_pane(7, id(1));
 
-            assert_eq!(labels, ["Split right", "Split down", "Copy pane id"]);
-            assert_eq!(menu_items()[2].2, PaneRequest::CopyId);
+            assert_eq!(
+                labels(&shell),
+                ["Split right", "Split down", "Copy pane id"]
+            );
+            assert_eq!(menu_items(&shell)[2].2, PaneRequest::CopyId);
+        }
+
+        #[test]
+        fn should_offer_to_rename_an_agent_exited_or_hosted_too() {
+            let hosting = Pane {
+                hosted_agent: Some(Agent::Codex),
+                ..shell_pane(7, id(1))
+            };
+
+            for pane in [agent_pane(Agent::Claude), exited(Agent::Claude), hosting] {
+                assert_eq!(labels(&pane)[2], "Rename agent");
+            }
         }
     }
 

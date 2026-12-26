@@ -1,7 +1,11 @@
 //! Penpot `Centre / TopBar`: the selected workspace's name, above its tabs (spec §11). A
 //! workspace has no folder, so the bar shows none. After the name, a switch between the
-//! Workspace's two sides, Panes and "Pull requests · N" (Penpot `SideSwitch`, "· N" dropped at
-//! 0), dispatching [`ShowPanes`] or [`ShowPullRequests`]; an archived workspace has none.
+//! Workspace's sides, Canvas, Panes and "Pull requests · N" (Penpot `SideSwitch`, "· N" dropped
+//! at 0), dispatching [`ShowCanvas`], [`ShowPanes`] or [`ShowPullRequests`]; an archived
+//! workspace has none.
+//!
+//! On the Canvas it counts the Workspace's agents that work and that are blocked (Penpot
+//! `Rollup`) in place of its New agent button: the canvas has its own (spec §15).
 //!
 //! Its New agent button opens the new agent dialog, its `…` menu opens the Edit workspace
 //! dialog, mutes or unmutes the workspace's notifications, archives it or opens the Delete
@@ -11,7 +15,7 @@
 use brrritscold_core_gpui::{
     ActiveTheme as _, Button, ButtonSize, ButtonVariant, DropdownMenu, DropdownMenuAlign,
     DropdownMenuContent, DropdownMenuItem, DropdownMenuItemVariant, DropdownMenuSeparator,
-    IconName, ToggleGroup, ToggleGroupItem, ToggleGroupSpacing,
+    IconName, StateDotState, ToggleGroup, ToggleGroupItem, ToggleGroupSpacing,
 };
 use brrritscold_core_gpui_tokens::primitive::{font_size, font_weight, space};
 use gpui::prelude::FluentBuilder as _;
@@ -22,6 +26,8 @@ use gpui::{
 
 use crate::gui_state::Side;
 use crate::new_agent::NewAgent;
+use crate::overview::AgentCounts;
+use crate::state_dot;
 
 actions!(
     agentdeck,
@@ -41,6 +47,8 @@ actions!(
         MuteWorkspace,
         /// Unmutes the notifications of the workspace shown.
         UnmuteWorkspace,
+        /// Shows the Canvas of the workspace shown.
+        ShowCanvas,
         /// Shows the Panes side of the workspace shown.
         ShowPanes,
         /// Shows the Pull requests side of the workspace shown.
@@ -68,6 +76,8 @@ pub struct TopBar {
     muted: bool,
     /// The workspace's open PRs, as its sidebar row counts them.
     prs: usize,
+    /// Its agents that work or are blocked, counted on the Canvas.
+    agents: AgentCounts,
     /// The side shown, which the switch presses; no switch without one.
     side: Option<Side>,
 }
@@ -80,6 +90,7 @@ impl TopBar {
             archived: false,
             muted: false,
             prs: 0,
+            agents: AgentCounts::default(),
             side: None,
         }
     }
@@ -87,6 +98,12 @@ impl TopBar {
     /// The bar of a workspace with `prs` open PRs in the Repositories it links.
     pub fn prs(mut self, prs: usize) -> Self {
         self.prs = prs;
+        self
+    }
+
+    /// The bar of a workspace whose agents that work or are blocked are `agents`.
+    pub fn agents(mut self, agents: AgentCounts) -> Self {
+        self.agents = agents;
         self
     }
 
@@ -154,24 +171,50 @@ impl RenderOnce for TopBar {
                     .text_color(s.foreground)
                     .child(self.name),
             )
-            // Penpot `SideSwitch`: a ToggleGroup (default, spacing 1) of Panes and Pull
-            // requests, the side shown pressed.
+            // Penpot `SideSwitch`: a ToggleGroup (default, spacing 1) of Canvas, Panes
+            // and Pull requests, the side shown pressed.
             .when_some(self.side.filter(|_| !self.archived), |bar, side| {
                 bar.child(switch(side, self.prs))
             })
             // Penpot `Spacer`, `NewAgent` (outline, sm) or, archived, `Unarchive` (outline,
             // sm), then `WorkspaceMenu`.
             .child(div().flex_1())
-            .map(|bar| match self.archived {
-                false => bar.child(outline("new agent", "New agent", NewAgent)),
-                true => bar.child(outline("unarchive", "Unarchive", UnarchiveWorkspace)),
+            .map(|bar| match (self.archived, self.side) {
+                (true, _) => bar.child(outline("unarchive", "Unarchive", UnarchiveWorkspace)),
+                (false, Some(Side::Canvas)) => bar.child(rollup(self.agents, cx)),
+                (false, _) => bar.child(outline("new agent", "New agent", NewAgent)),
             })
             .child(menu(self.archived, self.muted))
     }
 }
 
+/// Penpot `Rollup`: "3 working" and "1 blocked", each with its mark and left out at 0.
+fn rollup(agents: AgentCounts, cx: &App) -> impl IntoElement + use<> {
+    let muted = cx.theme().semantic().muted_foreground;
+    let count = |name: &'static str, state: StateDotState, count: usize| {
+        (count > 0).then(|| {
+            div()
+                .debug_selector(move || format!("{count} {name}"))
+                .flex()
+                .items_center()
+                .gap(space::S1_5)
+                .child(state_dot::mark(state))
+                .child(format!("{count} {name}"))
+        })
+    };
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(space::S3)
+        .text_size(font_size::XS)
+        .text_color(muted)
+        .children(count("working", StateDotState::Working, agents.working))
+        .children(count("blocked", StateDotState::Blocked, agents.blocked))
+}
+
 /// The switch between the workspace's sides, `side` pressed, counting `prs`; tests find it as
-/// `side switch`, Panes at its left end. A click on the side not shown dispatches its action.
+/// `side switch`, Canvas at its left end and Pull requests at its right. A click on the side not shown dispatches its action.
 fn switch(side: Side, prs: usize) -> impl IntoElement {
     let item = |id: &'static str, label: String, this: Side, action: Box<dyn Action>| {
         ToggleGroupItem::new(id)
@@ -189,6 +232,12 @@ fn switch(side: Side, prs: usize) -> impl IntoElement {
         .child(
             ToggleGroup::new("side-switch")
                 .spacing(ToggleGroupSpacing::One)
+                .item(item(
+                    "side-canvas",
+                    "Canvas".to_owned(),
+                    Side::Canvas,
+                    Box::new(ShowCanvas),
+                ))
                 .item(item(
                     "side-panes",
                     "Panes".to_owned(),
@@ -305,6 +354,32 @@ mod tests {
             let new_agent = cx.debug_bounds("new agent").expect("New agent");
             assert!(name.right() < switch.left() && switch.right() < new_agent.left());
             assert!((switch.center().y - name.center().y).abs() <= px(0.5));
+        }
+
+        #[gpui::test]
+        fn should_count_its_agents_on_the_canvas_in_place_of_new_agent(cx: &mut TestAppContext) {
+            cx.update(brrritscold_core_gpui::init);
+            let bar = |working, side| {
+                let agents = AgentCounts {
+                    working,
+                    blocked: 0,
+                };
+                Shows(TopBar::new("agentdeck").agents(agents).side(side))
+            };
+            for (shows, count, new_agent) in [
+                (bar(3, Side::Canvas), true, false),
+                (bar(0, Side::Canvas), false, false),
+                (bar(3, Side::Panes), false, true),
+            ] {
+                let window = cx.add_window(|_, _| shows);
+                let cx = VisualTestContext::from_window(*window, cx).into_mut();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+
+                assert_eq!(cx.debug_bounds("3 working").is_some(), count);
+                assert!(cx.debug_bounds("0 working").is_none());
+                assert!(cx.debug_bounds("0 blocked").is_none());
+                assert_eq!(cx.debug_bounds("new agent").is_some(), new_agent);
+            }
         }
 
         #[gpui::test]

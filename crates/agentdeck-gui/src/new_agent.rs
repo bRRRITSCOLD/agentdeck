@@ -1,7 +1,8 @@
 //! The new agent dialog (spec §6, §11), Penpot "Screens" → "New agent": an agent CLI and the
 //! folder it runs in: where a new pane starts (the focused pane's current folder, else `~`),
 //! another pane's folder, or `~`. A workspace has no folder of its own to offer. The agent
-//! starts with no prompt. Enter starts, as Start agent does, unless a select
+//! starts with no prompt. Its Name is optional (spec §14): left empty, the daemon calls it what
+//! the field shows, `claude` or `claude-2`. Enter starts, as Start agent does, unless a select
 //! has it.
 //!
 //! The top bar's "New agent" button asks the window for it with [`NewAgent`]. Once the
@@ -13,20 +14,23 @@ use std::path::Path;
 use std::sync::Arc;
 
 use agentdeck_client::ApiError;
+use agentdeck_core::channel::{check_agent_name, default_agent_name};
 use agentdeck_core::{Agent, PaneId, TabId, WorkspaceId};
 use brrritscold_core_gpui::{
     Button, ButtonVariant, Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter,
-    DialogHandle, DialogHeader, DialogTitle, Field, FieldDescription, FieldLabel, Select,
-    SelectContent, SelectItem, SelectTrigger,
+    DialogHandle, DialogHeader, DialogTitle, Field, FieldDescription, FieldError, FieldLabel,
+    Input, InputState, Select, SelectContent, SelectItem, SelectTrigger,
 };
 use brrritscold_core_gpui_tokens::primitive::space;
 use gpui::{
-    Context, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Window, actions, div,
+    AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, actions, div,
 };
+use gpui_base::input::InputEvent;
 
 use crate::api::Api;
 use crate::keymap::{self, ConfirmDialog};
+use crate::rename_agent::{refused_name, sentence};
 use crate::workspace::failed;
 
 actions!(
@@ -57,6 +61,8 @@ pub struct Launch {
     pub agent: Agent,
     /// Where it runs: an absolute dir.
     pub cwd: String,
+    /// What to call it; `None` leaves it to the daemon.
+    pub name: Option<String>,
 }
 
 /// The agents the dialog offers, with their names.
@@ -72,6 +78,9 @@ pub fn agent_name(agent: Agent) -> &'static str {
 /// The folder field's description.
 pub const FOLDER_HINT: &str =
     "Where the focused pane is, another pane's folder, or your home folder.";
+
+/// The Name field's description.
+pub const NAME_HINT: &str = "Optional. Shown on the canvas and in channels.";
 
 /// One folder to run in.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,6 +139,8 @@ pub struct Target {
     /// The folder it starts in: where a new pane there starts (spec §11), one of the
     /// folders offered.
     pub folder: SharedString,
+    /// The names its agents have, for the one the daemon would give the next.
+    pub names: Vec<String>,
 }
 
 /// The dialog, kept by the window.
@@ -140,15 +151,29 @@ pub struct NewAgentDialog {
     folders: Vec<Folder>,
     agent: Agent,
     folder: SharedString,
+    /// What to call the agent; empty leaves it to the daemon.
+    name: Entity<InputState>,
+    /// Why the name typed can't be its name; typing clears it.
+    problem: Option<SharedString>,
     /// Whether a launch is out; another waits for it.
     launching: bool,
+    _name: Subscription,
 }
 
 impl EventEmitter<Launched> for NewAgentDialog {}
 
 impl NewAgentDialog {
     /// A closed dialog that starts agents through `api`.
-    pub fn new(api: Arc<dyn Api>) -> Self {
+    pub fn new(api: Arc<dyn Api>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let name = cx.new(|cx| InputState::new(window, cx));
+        let _name = cx.subscribe_in(&name, window, |this, _, event, window, cx| match event {
+            InputEvent::PressEnter { .. } => this.start(window, cx),
+            InputEvent::Change => {
+                this.problem = None;
+                cx.notify();
+            }
+            InputEvent::Focus | InputEvent::Blur => {}
+        });
         NewAgentDialog {
             api,
             handle: DialogHandle::new(false),
@@ -156,7 +181,10 @@ impl NewAgentDialog {
             folders: Vec::new(),
             agent: Agent::Claude,
             folder: SharedString::default(),
+            name,
+            problem: None,
             launching: false,
+            _name,
         }
     }
 
@@ -171,9 +199,10 @@ impl NewAgentDialog {
         self.folder = target.folder.clone();
         self.folders = folders;
         self.target = Some(target);
-        self.agent = Agent::Claude;
+        self.problem = None;
+        (self.name).update(cx, |name, cx| name.set_value("", window, cx));
+        self.set_agent(Agent::Claude, window, cx);
         self.handle.open(window, cx);
-        cx.notify();
     }
 
     /// Whether it is open.
@@ -194,9 +223,12 @@ impl NewAgentDialog {
         (self.folder.clone(), self.folders.clone())
     }
 
-    /// Picks the agent.
-    pub fn set_agent(&mut self, agent: Agent, cx: &mut Context<Self>) {
+    /// Picks the agent; the Name field shows what the daemon would call it.
+    pub fn set_agent(&mut self, agent: Agent, window: &mut Window, cx: &mut Context<Self>) {
         self.agent = agent;
+        let names = self.target.as_ref().map_or(&[][..], |t| &t.names);
+        let next = default_agent_name(agent, |name| names.iter().any(|taken| taken == name));
+        (self.name).update(cx, |name, cx| name.set_placeholder(next, window, cx));
         cx.notify();
     }
 
@@ -211,12 +243,20 @@ impl NewAgentDialog {
         let Some(target) = self.target.clone().filter(|_| !self.launching) else {
             return;
         };
+        let name = self.name.read(cx).value().trim().to_owned();
+        let name = (!name.is_empty()).then_some(name);
+        if let Some(Err(why)) = name.as_deref().map(check_agent_name) {
+            self.problem = Some(sentence(&why.to_string()).into());
+            cx.notify();
+            return;
+        }
         self.launching = true;
         cx.notify();
         let launch = Launch {
             workspace: target.id,
             agent: self.agent,
             cwd: self.folder.to_string(),
+            name,
         };
         let launching = self.api.launch_agent(launch, cx);
         cx.spawn_in(window, async move |this, cx| {
@@ -228,7 +268,10 @@ impl NewAgentDialog {
                         this.handle.close(window, cx);
                         cx.emit(launched);
                     }
-                    Err(err) => failed("Couldn't start the agent", &refusal(err), window, cx),
+                    Err(err) => match refused_name(&err) {
+                        Some(why) => this.problem = Some(why),
+                        None => failed("Couldn't start the agent", &refusal(err), window, cx),
+                    },
                 }
                 cx.notify();
             });
@@ -268,9 +311,9 @@ impl Render for NewAgentDialog {
                     }),
             )
             .value(Some(self.agent.as_str()))
-            .on_value_change(cx.listener(|this, value: &SharedString, _, cx| {
+            .on_value_change(cx.listener(|this, value: &SharedString, window, cx| {
                 if let Ok(agent) = value.parse() {
-                    this.set_agent(agent, cx);
+                    this.set_agent(agent, window, cx);
                 }
             }));
         let folder_select = Select::new("new-agent-folder")
@@ -282,6 +325,11 @@ impl Render for NewAgentDialog {
             .on_value_change(cx.listener(|this, value: &SharedString, _, cx| {
                 this.set_folder(value.clone(), cx);
             }));
+        let problem = self.problem.clone();
+        let name_field = Field::new()
+            .child(FieldLabel::new().child("Name"))
+            .child(Input::new(&self.name).aria_invalid(problem.is_some()))
+            .child(FieldDescription::new(NAME_HINT));
         let dialog = Dialog::new("new-agent")
             .handle(self.handle.clone())
             .content(
@@ -303,7 +351,9 @@ impl Render for NewAgentDialog {
                                 "Folder",
                                 folder_select,
                                 Some(FOLDER_HINT.to_owned()),
-                            )),
+                            ))
+                            .child(name_field)
+                            .children(problem.map(FieldError::new)),
                     )
                     .footer(
                         DialogFooter::new()
@@ -336,7 +386,7 @@ mod tests {
     use std::rc::Rc;
 
     use brrritscold_core_gpui::Root;
-    use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};
+    use gpui::{TestAppContext, VisualTestContext};
 
     use super::*;
     use crate::api::fake::FakeApi;
@@ -359,7 +409,7 @@ mod tests {
         let mut dialog = None;
         let window = cx.add_window(|window, cx| {
             let fake: Arc<dyn Api> = api.clone();
-            let view = cx.new(|_| NewAgentDialog::new(fake));
+            let view = cx.new(|cx| NewAgentDialog::new(fake, window, cx));
             dialog = Some(view.clone());
             Root::new(view, window, cx)
         });
@@ -376,6 +426,7 @@ mod tests {
             id: id(1),
             name: "tabs".into(),
             folder: "/w/tabs".into(),
+            names: vec!["claude".into(), "review".into()],
         };
         cx.update(|window, cx| {
             dialog.update(cx, |d, cx| {
@@ -425,6 +476,7 @@ mod tests {
                     workspace: id(1),
                     agent: Agent::Claude,
                     cwd: "/w/tabs".into(),
+                    name: None,
                 }]
             );
             assert_eq!(harness.launched.borrow().len(), 1);
@@ -455,9 +507,11 @@ mod tests {
         #[gpui::test]
         fn should_start_what_was_picked(cx: &mut TestAppContext) {
             let (harness, cx) = open(cx);
-            harness.dialog.update(cx, |d, cx| {
-                d.set_agent(Agent::Codex, cx);
-                d.set_folder("/w/tabs/ts-packages".into(), cx);
+            cx.update(|window, cx| {
+                harness.dialog.update(cx, |d, cx| {
+                    d.set_agent(Agent::Codex, window, cx);
+                    d.set_folder("/w/tabs/ts-packages".into(), cx);
+                });
             });
 
             start(&harness, cx);
@@ -465,6 +519,70 @@ mod tests {
             let launch = harness.api.launched.lock().unwrap()[0].clone();
             assert_eq!(launch.agent, Agent::Codex);
             assert_eq!(launch.cwd, "/w/tabs/ts-packages");
+        }
+
+        /// Types `name` over what the Name field holds.
+        fn type_name(harness: &Harness, name: &str, cx: &mut VisualTestContext) {
+            press("", cx);
+            let field = harness.dialog.read_with(cx, |d, _| d.name.clone());
+            cx.update(|window, cx| {
+                field.update(cx, |field, cx| {
+                    field.focus(window, cx);
+                    field.select_all(window, cx);
+                });
+            });
+            cx.simulate_input(name);
+            cx.run_until_parked();
+        }
+
+        #[gpui::test]
+        fn should_start_it_by_the_name_typed(cx: &mut TestAppContext) {
+            let (harness, cx) = open(cx);
+            type_name(&harness, " impl-tabs ", cx);
+
+            start(&harness, cx);
+
+            let launch = harness.api.launched.lock().unwrap()[0].clone();
+            assert_eq!(launch.name.as_deref(), Some("impl-tabs"));
+        }
+
+        #[gpui::test]
+        fn should_show_the_name_the_daemon_would_give_it(cx: &mut TestAppContext) {
+            let (harness, cx) = open(cx);
+            let shown = |cx: &mut VisualTestContext| {
+                harness.dialog.read_with(cx, |d, cx| {
+                    d.name.read(cx).presentation().placeholder().to_string()
+                })
+            };
+
+            assert_eq!(shown(cx), "claude-2");
+            cx.update(|window, cx| {
+                (harness.dialog).update(cx, |d, cx| d.set_agent(Agent::Codex, window, cx));
+            });
+            assert_eq!(shown(cx), "codex");
+        }
+
+        #[gpui::test]
+        fn should_say_under_the_field_why_a_name_wont_do(cx: &mut TestAppContext) {
+            let (harness, cx) = open(cx);
+            let problem = |cx: &mut VisualTestContext| {
+                (harness.dialog).read_with(cx, |d, _| d.problem.as_ref().map(|p| p.to_string()))
+            };
+
+            type_name(&harness, "Impl tabs", cx);
+            start(&harness, cx);
+
+            assert!(harness.api.launched.lock().unwrap().is_empty());
+            assert!(problem(cx).is_some_and(|why| why.starts_with("A name is 1 to 32")));
+            type_name(&harness, "review", cx);
+            assert_eq!(problem(cx), None);
+            (harness.api).refuse_next("name_taken", "an agent here is already called review");
+            start(&harness, cx);
+            assert_eq!(
+                problem(cx).as_deref(),
+                Some("an agent here is already called review")
+            );
+            assert!(harness.dialog.read_with(cx, |d, _| d.is_open()));
         }
 
         #[gpui::test]
