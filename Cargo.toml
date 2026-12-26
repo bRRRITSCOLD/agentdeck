@@ -5,7 +5,7 @@ resolver = "3"
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.99.1"
+rust-version = "1.101.0"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/bRRRITSCOLD/agentdeck"
 publish = false
@@ -18,18 +18,18 @@ agentdeck-notify = { path = "crates/agentdeck-notify" }
 
 # rust-packages: every brrritscold-* crate at the same tag. A bump is one commit: the new tag
 # plus the GPUI pin block below copied from that tag's Cargo.toml.
-brrritscold-core-gpui = { git = "https://github.com/bRRRITSCOLD/rust-packages", tag = "v0.2.2" }
-brrritscold-core-gpui-tokens = { git = "https://github.com/bRRRITSCOLD/rust-packages", tag = "v0.2.2" }
+brrritscold-core-gpui = { git = "https://github.com/bRRRITSCOLD/rust-packages", tag = "v0.2.3" }
+brrritscold-core-gpui-tokens = { git = "https://github.com/bRRRITSCOLD/rust-packages", tag = "v0.2.3" }
 
-# The GPUI pin, copied as-is from rust-packages v0.2.2's Cargo.toml. `gpui-base` is the one
+# The GPUI pin, copied as-is from rust-packages v0.2.3's Cargo.toml. `gpui-base` is the one
 # choice; every gpui-pre* line is derived from its `=` requirements. If these drift from the
 # tag's, Cargo fails to resolve two `=` pins, and that error is the guard.
-gpui-base = "=0.11.0"
-gpui = { package = "gpui-pre", version = "=0.3.14" }
-gpui-macros = { package = "gpui-pre-macros", version = "=0.3.14" }
-gpui-platform = { package = "gpui-pre-platform", version = "=0.3.14" }
-gpui-reqwest-client = { package = "gpui-pre-reqwest-client", version = "=0.3.14" }
-gpui-sum-tree = { package = "gpui-pre-sum-tree", version = "=0.3.14" }
+gpui-base = "=0.13.0"
+gpui = { package = "gpui-pre", version = "=0.3.16" }
+gpui-macros = { package = "gpui-pre-macros", version = "=0.3.16" }
+gpui-platform = { package = "gpui-pre-platform", version = "=0.3.16" }
+gpui-reqwest-client = { package = "gpui-pre-reqwest-client", version = "=0.3.16" }
+gpui-sum-tree = { package = "gpui-pre-sum-tree", version = "=0.3.16" }
 
 anyhow = "1"
 regex = "1"
@@ -103,6 +103,10 @@ zbus = { version = "=6.2.1", default-features = false, features = ["default-rt"]
 [workspace.lints.rust]
 unsafe_code = "forbid"
 missing_docs = "warn"
+
+[workspace.lints.cargo]
+# The GPUI pin block is copied whole from rust-packages, crates agentdeck doesn't use included.
+unused_workspace_dependencies = "allow"
 
 [workspace.lints.clippy]
 dbg_macro = "warn"

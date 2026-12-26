@@ -90,15 +90,19 @@ fn main() {
             .collect();
         let primary = cx.primary_display().map(|display| display.visible_bounds());
         let window_bounds = window_state::initial_bounds(saved, &displays, primary);
-        cx.open_window(window_state::options(window_bounds), |window, cx| {
+        let opening = cx.open_window(window_state::options(window_bounds), |window, cx| {
             if let Some(path) = state_file {
                 window_state::remember(path, window, cx);
             }
             let shell = cx.new(|cx| Shell::new(connection, notifier, window, cx));
             cx.new(|cx| Root::new(shell, window, cx))
-        })
-        .expect("the main window opens");
+        });
         cx.on_window_closed(|cx, _| cx.quit()).detach();
-        cx.activate(true);
+        // GPUI opens it later; dropping the task before then cancels it.
+        cx.spawn(async move |cx| {
+            opening.await.expect("the main window opens");
+            cx.update(|cx| cx.activate(true));
+        })
+        .detach();
     });
 }

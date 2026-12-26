@@ -4,7 +4,7 @@ The decisions behind this spec, and their reasons, are in [the v1 map](https://g
 
 ## 1. Programs and crates
 
-One Cargo virtual workspace, pinned like rust-packages: GPUI pin, toolchain 1.99.1, edition 2024, resolver 3, inherited lints. Crates live under `crates/`.
+One Cargo virtual workspace, pinned like rust-packages: GPUI pin, toolchain 1.101.0, edition 2024, resolver 3, inherited lints. Crates live under `crates/`.
 
 | Crate | Kind | Depends on | Notes |
 |---|---|---|---|
