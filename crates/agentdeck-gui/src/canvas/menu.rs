@@ -26,6 +26,8 @@ pub struct Item<A> {
     pub action: A,
     /// Whether it is the destructive one, below a separator.
     pub destructive: bool,
+    /// Whether it can't be picked now.
+    pub disabled: bool,
 }
 
 impl<A> Item<A> {
@@ -35,6 +37,7 @@ impl<A> Item<A> {
             label,
             action,
             destructive: false,
+            disabled: false,
         }
     }
 
@@ -44,14 +47,23 @@ impl<A> Item<A> {
             label,
             action,
             destructive: true,
+            disabled: false,
         }
     }
 
+    /// The item, dimmed and dead while `disabled`.
+    pub const fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
     fn row(&self) -> DropdownMenuItem {
-        DropdownMenuItem::new(self.label).variant(match self.destructive {
-            true => DropdownMenuItemVariant::Destructive,
-            false => DropdownMenuItemVariant::Default,
-        })
+        DropdownMenuItem::new(self.label)
+            .variant(match self.destructive {
+                true => DropdownMenuItemVariant::Destructive,
+                false => DropdownMenuItemVariant::Default,
+            })
+            .disabled(self.disabled)
     }
 }
 
@@ -100,21 +112,31 @@ impl<A: Copy + 'static> ContextMenu<A> {
     }
 
     fn highlight(&mut self, item: usize, cx: &mut Context<Self>) {
+        if self.items[item].disabled {
+            return;
+        }
         if self.highlighted != Some(item) {
             self.highlighted = Some(item);
             cx.notify();
         }
     }
 
-    /// Highlights the item `step` along from the one highlighted, wrapping around.
+    /// Highlights the item that can be picked `step` along from the one highlighted, wrapping
+    /// around.
     fn step(&mut self, step: isize, cx: &mut Context<Self>) {
-        let count = self.items.len() as isize;
-        let to = match self.highlighted {
-            Some(at) => (at as isize + step).rem_euclid(count),
+        let can: Vec<usize> = (0..self.items.len())
+            .filter(|item| !self.items[*item].disabled)
+            .collect();
+        if can.is_empty() {
+            return;
+        }
+        let at = (self.highlighted).and_then(|item| can.iter().position(|other| *other == item));
+        let to = match at {
+            Some(at) => (at as isize + step).rem_euclid(can.len() as isize) as usize,
             None if step > 0 => 0,
-            None => count - 1,
+            None => can.len() - 1,
         };
-        self.highlight(to as usize, cx);
+        self.highlight(can[to], cx);
     }
 
     fn confirm(&mut self, cx: &mut Context<Self>) {
@@ -157,8 +179,10 @@ impl<A: Copy + 'static> Render for ContextMenu<A> {
                 .on_mouse_up(
                     MouseButton::Left,
                     cx.listener(move |menu, _, _, cx| {
-                        menu.highlight(at, cx);
-                        menu.confirm(cx);
+                        if !menu.items[at].disabled {
+                            menu.highlight(at, cx);
+                            menu.confirm(cx);
+                        }
                     }),
                 )
                 .child(item.row());

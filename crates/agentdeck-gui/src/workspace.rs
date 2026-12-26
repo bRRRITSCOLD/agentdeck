@@ -24,9 +24,14 @@
 //! in the current folder of the pane it splits, a new tab or agent in the focused pane's, or
 //! the last pane here that had the keyboard, else in `~`: a workspace has no folder.
 //!
-//! While its Canvas or its Pull requests show, its panes stay attached but out of view: the tab and pane
-//! shortcuts do nothing, and its panes count as unseen for alerts. A workspace with no tabs
-//! gets its shell tab once its Panes first show.
+//! While its Canvas or its Pull requests show, its panes stay attached but out of view: the tab
+//! and pane shortcuts do nothing, and its panes count as unseen for alerts. A workspace with no
+//! tabs gets its shell tab once its Panes first show.
+//!
+//! The Canvas has its detail panel beside it, down the whole height. **Focus** (spec §15) shows
+//! one to three agents' panes side by side in the canvas's place, the same views the Panes side
+//! has, so each pane stays attached once and takes the size of where it shows. It is a view:
+//! leaving the Canvas or the workspace ends it.
 //!
 //! An archived workspace shows only its top bar, with no switch, over a note saying so: it
 //! reads no tabs and attaches no terminals. The window opens a fresh view when that changes.
@@ -41,8 +46,8 @@ use agentdeck_core::{AgentState, ChannelId, Layout, PaneId, SplitDirection, TabI
 use brrritscold_core_gpui::{
     ActiveTheme as _, AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
     AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, Button,
-    ButtonSize, ButtonVariant, DialogHandle, IconName, Separator, Tabs, TabsList, TabsListVariant,
-    TabsTrigger,
+    ButtonSize, ButtonVariant, DialogHandle, IconName, Separator, SeparatorOrientation, Tabs,
+    TabsList, TabsListVariant, TabsTrigger,
 };
 use brrritscold_core_gpui_tokens::primitive::{font_size, font_weight, space};
 use gpui::prelude::FluentBuilder as _;
@@ -54,7 +59,7 @@ use gpui::{
 
 use crate::api::{Api, PaneAt, Split, WorkspacePanes};
 use crate::canvas::{
-    CanvasRequest, CanvasView, CardAction, ChannelAction, Node, agent_label, card_agent,
+    self, CanvasRequest, CanvasView, CardAction, ChannelAction, Node, agent_label, card_agent,
 };
 use crate::connection::{Connection, DaemonEvent};
 use crate::delete_channel::DeleteChannelDialog;
@@ -67,12 +72,12 @@ use crate::keymap::{
 use crate::new_agent::{agent_name, home_folder};
 use crate::notice::Notice;
 use crate::overview::Snapshot;
-use crate::pane::{PaneRequest, PaneView};
+use crate::pane::{PaneRequest, PaneView, Setting};
 use crate::pull_requests::{OpenWorkspace, PullRequestsView, Scope};
 use crate::rename::{self, RenameDialog};
 use crate::rereads::Rereads;
 use crate::sync_parts::OpenSettings;
-use crate::top_bar::TopBar;
+use crate::top_bar::{OnCanvas, TopBar};
 
 /// Where the read stands.
 enum Status {
@@ -96,8 +101,10 @@ pub struct WorkspaceView {
     read: WorkspacePanes,
     /// The tab shown.
     selected: Option<TabId>,
-    /// The selected tab's panes.
+    /// The selected tab's panes, and those in Focus.
     panes: HashMap<PaneId, Entity<PaneView>>,
+    /// The agents in Focus, in tab and layout order; none while the canvas itself shows.
+    in_focus: Vec<PaneId>,
     /// Each shown pane's menu requests.
     requests: HashMap<PaneId, Subscription>,
     /// A pane to focus once a read shows it: the new side of a split.
@@ -188,7 +195,7 @@ impl WorkspaceView {
         ];
         let canvas = cx.new(|cx| CanvasView::new(workspace, api.clone(), &connection, window, cx));
         let asked = cx.subscribe_in(&canvas, window, |this, _, request, window, cx| {
-            this.on_canvas_request(*request, window, cx);
+            this.on_canvas_request(request, window, cx);
         });
         let rename = cx.new(|cx| RenameDialog::new(api.clone(), window, cx));
         let delete_channel = cx.new(|_| DeleteChannelDialog::new(api.clone()));
@@ -202,6 +209,7 @@ impl WorkspaceView {
             read: WorkspacePanes::default(),
             selected: None,
             panes: HashMap::new(),
+            in_focus: Vec::new(),
             requests: HashMap::new(),
             focus_next: None,
             last_focused: None,
@@ -235,6 +243,7 @@ impl WorkspaceView {
     }
 
     /// The side it shows.
+    #[cfg(test)]
     pub fn side(&self) -> Side {
         self.side
     }
@@ -245,6 +254,9 @@ impl WorkspaceView {
     pub fn set_side(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
         if self.top_bar.is_archived() || self.side == side {
             return;
+        }
+        if !std::mem::take(&mut self.in_focus).is_empty() {
+            self.sync(window, cx);
         }
         self.side = side;
         let workspace = self.workspace;
@@ -279,6 +291,43 @@ impl WorkspaceView {
         if shown {
             window.focus(&self.canvas.focus_handle(cx), cx);
         }
+    }
+
+    /// Whether the canvas itself shows: the side it shows, focusing no agent.
+    pub fn shows_canvas(&self) -> bool {
+        self.side == Side::Canvas && self.in_focus.is_empty()
+    }
+
+    /// Opens or closes its Canvas's detail panel.
+    pub fn toggle_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        (self.canvas).update(cx, |canvas, cx| canvas.toggle_panel(window, cx));
+        cx.notify();
+    }
+
+    /// Shows the live terminals of `panes`, one to three agents, in place of the canvas, the
+    /// first with the keyboard.
+    fn focus_on(&mut self, panes: &[PaneId], window: &mut Window, cx: &mut Context<Self>) {
+        self.in_focus = (self.read.panes.iter())
+            .map(|pane| pane.id)
+            .filter(|pane| panes.contains(pane))
+            .collect();
+        let Some(first) = self.in_focus.first() else {
+            return;
+        };
+        self.focus_next = Some(*first);
+        (self.canvas).update(cx, |canvas, cx| canvas.set_shown(false, window, cx));
+        self.sync(window, cx);
+        cx.notify();
+    }
+
+    /// Shows the canvas again, as it was left, in place of the agents it focuses.
+    pub fn leave_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.in_focus).is_empty() {
+            return;
+        }
+        self.sync(window, cx);
+        self.show_canvas(window, cx);
+        cx.notify();
     }
 
     /// Shows `snapshot` on its Pull requests, its cards' counts and its hubs.
@@ -355,7 +404,7 @@ impl WorkspaceView {
             .collect()
     }
 
-    /// Shows `channel` on its Canvas, selected and in view.
+    /// Shows `channel` on its Canvas, selected and in view, with its panel.
     pub fn show_channel(
         &mut self,
         channel: ChannelId,
@@ -363,8 +412,9 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         self.set_side(Side::Canvas, window, cx);
+        self.leave_focus(window, cx);
         (self.canvas).update(cx, |canvas, cx| {
-            canvas.show(Node::Channel(channel), window, cx);
+            canvas.show_with_panel(Node::Channel(channel), window, cx);
         });
     }
 
@@ -377,13 +427,14 @@ impl WorkspaceView {
     /// Carries out what its Canvas asks for.
     fn on_canvas_request(
         &mut self,
-        request: CanvasRequest,
+        request: &CanvasRequest,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match request {
-            CanvasRequest::Card(pane, action) => self.on_card(pane, action, window, cx),
-            CanvasRequest::Channel(channel, action) => self.on_hub(channel, action, window, cx),
+            CanvasRequest::Focus(panes) => self.focus_on(panes, window, cx),
+            CanvasRequest::Card(pane, action) => self.on_card(*pane, *action, window, cx),
+            CanvasRequest::Channel(channel, action) => self.on_hub(*channel, *action, window, cx),
         }
     }
 
@@ -678,7 +729,10 @@ impl WorkspaceView {
             return self.show_pane(tab, pane, window, cx);
         }
         self.selected = Some(tab);
-        (self.canvas).update(cx, |canvas, cx| canvas.select(Node::Agent(pane), cx));
+        self.leave_focus(window, cx);
+        (self.canvas).update(cx, |canvas, cx| {
+            canvas.select(Node::Agent(pane), window, cx);
+        });
         self.reread(window, cx);
     }
 
@@ -763,16 +817,15 @@ impl WorkspaceView {
         }
     }
 
-    /// The panes it shows, left to right and top to bottom; none while another side shows.
+    /// The panes it shows, left to right and top to bottom: the tab's, or those in Focus.
     pub fn shown(&self) -> Vec<Entity<PaneView>> {
-        if self.side != Side::Panes {
-            return Vec::new();
-        }
-        self.layout()
-            .map(|layout| layout.panes())
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|pane| self.panes.get(&pane).cloned())
+        let shown = match self.side {
+            Side::Panes => self.layout().map(Layout::panes).unwrap_or_default(),
+            Side::Canvas => self.in_focus.clone(),
+            Side::PullRequests => Vec::new(),
+        };
+        (shown.iter())
+            .filter_map(|pane| self.panes.get(pane).cloned())
             .collect()
     }
 
@@ -816,8 +869,10 @@ impl WorkspaceView {
         let kept = self
             .selected
             .filter(|selected| self.read.tabs.iter().any(|tab| tab.id == *selected));
-        // The tab holding a pane waiting for focus wins, so a pane can be shown by id alone.
-        let holding = self.focus_next.and_then(|pane| {
+        // The tab holding a pane waiting for focus wins, so a pane can be shown by id alone; one
+        // in Focus leaves the tabs as they are.
+        let waiting = self.focus_next.filter(|_| self.in_focus.is_empty());
+        let holding = waiting.and_then(|pane| {
             let holds = |tab: &&Tab| tab.layout.as_ref().is_some_and(|l| l.contains(pane));
             self.read.tabs.iter().find(holds).map(|tab| tab.id)
         });
@@ -835,13 +890,21 @@ impl WorkspaceView {
         tab.layout.as_ref()
     }
 
-    /// Makes `panes` the selected tab's: keeps and updates the views of panes still in it,
-    /// makes the new ones, and drops the rest. A pane waiting for focus gets it once shown;
-    /// else a tab shown afresh focuses its first pane, or the workspace itself when it has
-    /// none, so the shortcuts still reach it.
+    /// Makes `panes` the selected tab's and those in Focus: keeps and updates the views of
+    /// panes still among them, makes the new ones, and drops the rest. A pane waiting for focus
+    /// gets it once shown; else a tab shown afresh focuses its first pane, or the workspace
+    /// itself when it has none, so the shortcuts still reach it.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let wanted = self.layout().map(Layout::panes).unwrap_or_default();
+        let mut wanted = self.layout().map(Layout::panes).unwrap_or_default();
         let fresh = !wanted.iter().any(|pane| self.panes.contains_key(pane));
+        let first = wanted.first().copied();
+        for pane in &self.in_focus {
+            if !wanted.contains(pane) {
+                wanted.push(*pane);
+            }
+        }
+        let had_keyboard = (self.shown().into_iter())
+            .any(|pane| pane.focus_handle(cx).contains_focused(window, cx));
         let mut panes = HashMap::new();
         for id in &wanted {
             let Some(pane) = self.read.panes.iter().find(|pane| pane.id == *id).cloned() else {
@@ -874,6 +937,11 @@ impl WorkspaceView {
                     view
                 }
             };
+            let setting = match self.in_focus.contains(id) {
+                true => Setting::Focus,
+                false => Setting::Tab,
+            };
+            view.update(cx, |view, cx| view.set_setting(setting, cx));
             panes.insert(*id, view);
         }
         self.panes = panes;
@@ -886,6 +954,24 @@ impl WorkspaceView {
             .focus_next
             .and_then(|pane| self.panes.get(&pane))
             .cloned();
+        if !self.in_focus.is_empty() {
+            self.in_focus.retain(|id| self.panes.contains_key(id));
+            if self.in_focus.is_empty() {
+                // The last one was closed.
+                return self.show_canvas(window, cx);
+            }
+            let shown = self.shown();
+            let has_keyboard =
+                (shown.iter()).any(|pane| pane.focus_handle(cx).contains_focused(window, cx));
+            // The one that had the keyboard was closed, or started again.
+            let next =
+                (waiting.as_ref()).or(shown.first().filter(|_| had_keyboard && !has_keyboard));
+            if let Some(pane) = next {
+                self.focus_next = None;
+                window.focus(&pane.focus_handle(cx), cx);
+            }
+            return;
+        }
         // Another side keeps the keyboard while it shows.
         if self.side != Side::Panes {
             return;
@@ -894,7 +980,7 @@ impl WorkspaceView {
             self.focus_next = None;
             window.focus(&pane.focus_handle(cx), cx);
         } else if fresh {
-            match wanted.first().and_then(|pane| self.panes.get(pane)) {
+            match first.and_then(|pane| self.panes.get(&pane)) {
                 Some(first) => window.focus(&first.focus_handle(cx), cx),
                 None => window.focus(&self.focus, cx),
             }
@@ -1077,51 +1163,86 @@ pub fn failed(
     Notice::error(title, format!("{err:#}")).show(window, cx);
 }
 
-impl Render for WorkspaceView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let archived = self.top_bar.is_archived();
-        let top_bar = match archived {
-            true => self.top_bar.clone(),
-            false => self.top_bar.clone().side(self.side),
-        };
-        let view = div()
-            .key_context(keymap::WORKSPACE)
-            .track_focus(&self.focus)
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            // Penpot `Centre`: TopBar, then a side.
-            .child(top_bar)
-            .child(self.close_confirmation(cx))
-            .child(self.rename.clone())
-            .child(self.delete_channel.clone());
-        if archived {
-            return view.child(self.archived_note(cx));
+impl WorkspaceView {
+    /// The bar as the side shown has it.
+    fn bar(&self, cx: &App) -> TopBar {
+        if self.top_bar.is_archived() {
+            return self.top_bar.clone();
         }
-        if self.side == Side::Canvas {
-            return match &self.status {
-                Status::Failed(reason) => view.child(self.message(reason.clone(), cx)),
-                // Penpot "Canvas — overview": TopBar / Separator / Canvas.
-                Status::Loading | Status::Ready => view
-                    .child(Separator::new())
-                    .child(div().flex_1().min_h_0().child(self.canvas.clone())),
-            };
+        let canvas = self.canvas.read(cx);
+        let on_canvas = match self.in_focus[..] {
+            [] => OnCanvas::Plane(canvas.panel_shows()),
+            [pane] => OnCanvas::Focus(canvas.channels_of(pane)),
+            _ => OnCanvas::Focus(Vec::new()),
+        };
+        (self.top_bar.clone()).side(self.side).canvas(on_canvas)
+    }
+
+    /// Penpot "Canvas — focused node" `Canvas`: the panes in Focus side by side, as wide as each
+    /// other, `space.4` apart and in from the edges, with the plane's dots between them.
+    fn focus_row(&self, cx: &App) -> Div {
+        div()
+            .debug_selector(|| "canvas focus".into())
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .bg(cx.theme().semantic().background)
+            .child(canvas::dots())
+            .child(
+                div()
+                    .size_full()
+                    .flex()
+                    .gap(space::S4)
+                    .p(space::S4)
+                    .children(self.shown()),
+            )
+    }
+
+    /// What it shows under its bar on the side shown.
+    fn under_bar(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        if self.top_bar.is_archived() {
+            return vec![self.archived_note(cx)];
         }
         if self.side == Side::PullRequests {
-            return view.child(
+            return vec![
                 div()
                     .debug_selector(|| "workspace pull requests".into())
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .child(self.pull_requests.clone()),
-            );
+                    .child(self.pull_requests.clone())
+                    .into_any_element(),
+            ];
         }
-        // Penpot `Centre` on its Panes: TopBar / TabsRow / Separator / Panes.
-        let view = view
-            .on_action(cx.listener(|this, _: &NextTab, window, cx| this.step_tab(1, window, cx)))
+        let rule = || Separator::new().into_any_element();
+        match (&self.status, self.side) {
+            (Status::Failed(reason), _) => vec![self.message(reason.clone(), cx)],
+            // Penpot "Canvas — overview": TopBar / Separator / Canvas.
+            (_, Side::Canvas) if self.in_focus.is_empty() => vec![
+                rule(),
+                (div().flex_1().min_h_0().child(self.canvas.clone())).into_any_element(),
+            ],
+            (_, Side::Canvas) => vec![rule(), self.focus_row(cx).into_any_element()],
+            (Status::Loading, _) => Vec::new(),
+            // Penpot `Centre` on its Panes: TopBar / TabsRow / Separator / Panes, the panes
+            // `space.2` in.
+            (Status::Ready, _) => vec![
+                self.tabs_row(cx).into_any_element(),
+                rule(),
+                match self.layout() {
+                    Some(layout) => self.split(layout, 1.).p(space::S2).into_any_element(),
+                    None if self.read.tabs.is_empty() => {
+                        self.message("No tabs in this workspace yet", cx)
+                    }
+                    None => self.message("No panes in this tab yet", cx),
+                },
+            ],
+        }
+    }
+
+    /// `view` with the tab and pane shortcuts, which only the Panes side has.
+    fn with_shortcuts(view: Div, cx: &mut Context<Self>) -> Div {
+        view.on_action(cx.listener(|this, _: &NextTab, window, cx| this.step_tab(1, window, cx)))
             .on_action(cx.listener(|this, _: &PreviousTab, window, cx| {
                 this.step_tab(-1, window, cx);
             }))
@@ -1143,23 +1264,40 @@ impl Render for WorkspaceView {
             }))
             .on_action(cx.listener(|this, _: &ClosePane, window, cx| {
                 this.on_focused(PaneRequest::Close, window, cx);
-            }));
-        match &self.status {
-            Status::Loading => view,
-            Status::Failed(reason) => view.child(self.message(reason.clone(), cx)),
-            // The panes `space.2` in.
-            Status::Ready => {
-                view.child(self.tabs_row(cx))
-                    .child(Separator::new())
-                    .child(match self.layout() {
-                        Some(layout) => self.split(layout, 1.).p(space::S2).into_any_element(),
-                        None if self.read.tabs.is_empty() => {
-                            self.message("No tabs in this workspace yet", cx)
-                        }
-                        None => self.message("No panes in this tab yet", cx),
-                    })
-            }
-        }
+            }))
+    }
+}
+
+impl Render for WorkspaceView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Penpot `Centre`: TopBar, then a side.
+        let centre = div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(self.bar(cx))
+            .child(self.close_confirmation(cx))
+            .child(self.rename.clone())
+            .child(self.delete_channel.clone())
+            .children(self.under_bar(cx));
+        let panel = (self.canvas.read(cx).panel()).filter(|_| self.side == Side::Canvas);
+        let shortcuts = !self.top_bar.is_archived() && self.side == Side::Panes;
+        div()
+            .key_context(keymap::WORKSPACE)
+            .track_focus(&self.focus)
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .when(shortcuts, |view| Self::with_shortcuts(view, cx))
+            .child(centre)
+            // Penpot "Canvas — selection": PanelEdge / DetailPanel, beside the bar too.
+            .when_some(panel, |view, panel| {
+                view.child(Separator::new().orientation(SeparatorOrientation::Vertical))
+                    .child(panel)
+            })
     }
 }
 
@@ -2418,6 +2556,226 @@ mod tests {
             settle(&harness, cx);
             assert_eq!(deleted(), [id(5)]);
             assert_eq!(dialog.read_with(cx, |dialog, _| dialog.asking()), None);
+        }
+
+        mod focus {
+            use agentdeck_client::ws::Outgoing;
+            use agentdeck_core::ws::ClientMessage;
+
+            use super::*;
+
+            fn focus(harness: &Harness, panes: &[u32], cx: &mut VisualTestContext) {
+                let panes: Vec<PaneId> = panes.iter().map(|n| id(*n)).collect();
+                harness.act(|view, window, cx| view.focus_on(&panes, window, cx), cx);
+                settle(harness, cx);
+            }
+
+            fn canvas_has_keyboard(harness: &Harness, cx: &mut VisualTestContext) -> bool {
+                let canvas = harness.view.read_with(cx, |view, _| view.canvas.clone());
+                cx.update(|window, cx| canvas.focus_handle(cx).is_focused(window))
+            }
+
+            /// How many panes were attached since it was last asked, less those detached.
+            fn attached(harness: &mut Harness) -> i32 {
+                let mut attached = 0;
+                while let Ok(sent) = harness.remote.sent.try_recv() {
+                    attached += match sent {
+                        Outgoing::Message(ClientMessage::Attach { .. }) => 1,
+                        Outgoing::Message(ClientMessage::Detach { .. }) => -1,
+                        _ => 0,
+                    };
+                }
+                attached
+            }
+
+            #[gpui::test]
+            fn should_show_the_agents_side_by_side_in_the_canvass_place(cx: &mut TestAppContext) {
+                let (harness, cx) = open(cx);
+
+                focus(&harness, &[9, 7], cx);
+
+                assert_eq!(harness.shown(cx), [id(7), id(9)], "in tab and layout order");
+                assert_eq!(harness.focused(cx), Some(id(7)));
+                assert!(cx.debug_bounds("canvas").is_none());
+                assert!(cx.debug_bounds("back to canvas").is_some());
+                assert_eq!(
+                    harness.view.read_with(cx, |view, _| view.side()),
+                    Side::Canvas
+                );
+                assert_eq!(
+                    harness.selected(cx),
+                    Some(id(1)),
+                    "the tabs stay as they are"
+                );
+            }
+
+            #[gpui::test]
+            fn should_go_back_to_the_canvas_as_it_was_left(cx: &mut TestAppContext) {
+                let (harness, cx) = open(cx);
+                let card = cx.debug_bounds("card codex").expect("a card").center();
+                cx.simulate_click(card, Modifiers::none());
+                settle(&harness, cx);
+                focus(&harness, &[9], cx);
+
+                harness.act(|view, window, cx| view.leave_focus(window, cx), cx);
+                settle(&harness, cx);
+
+                assert!(harness.shown(cx).is_empty());
+                assert!(cx.debug_bounds("card codex").is_some());
+                let selected = (harness.view).read_with(cx, |view, cx| view.selected_on_canvas(cx));
+                assert_eq!(selected, Some(Node::Agent(id(9))));
+                assert!(canvas_has_keyboard(&harness, cx));
+            }
+
+            #[gpui::test]
+            fn should_attach_each_pane_once_and_only_while_it_shows(cx: &mut TestAppContext) {
+                let (mut harness, cx) = open(cx);
+                attached(&mut harness);
+
+                focus(&harness, &[7, 9], cx);
+                assert_eq!(attached(&mut harness), 1, "7 is in the tab shown");
+                harness.act(|view, window, cx| view.leave_focus(window, cx), cx);
+                assert_eq!(attached(&mut harness), -1);
+            }
+
+            #[gpui::test]
+            fn should_let_go_of_a_pane_that_is_closed_and_end_with_the_last(
+                cx: &mut TestAppContext,
+            ) {
+                let (harness, cx) = open(cx);
+                let close = |n: u32, cx: &mut VisualTestContext| {
+                    let at = PaneAt {
+                        workspace: id(1),
+                        tab: id(if n == 9 { 2 } else { 1 }),
+                        pane: id(n),
+                    };
+                    harness.act(|view, window, cx| view.close_pane(at, window, cx), cx);
+                    settle(&harness, cx);
+                };
+                focus(&harness, &[7, 9], cx);
+
+                close(7, cx);
+                assert_eq!(harness.shown(cx), [id(9)]);
+                assert_eq!(
+                    harness.focused(cx),
+                    Some(id(9)),
+                    "the next has the keyboard"
+                );
+                close(9, cx);
+                assert!(harness.shown(cx).is_empty());
+                assert!(cx.debug_bounds("canvas").is_some());
+                assert!(canvas_has_keyboard(&harness, cx));
+            }
+
+            #[gpui::test]
+            fn should_end_when_another_side_shows(cx: &mut TestAppContext) {
+                let (harness, cx) = open(cx);
+                focus(&harness, &[9], cx);
+
+                for side in [Side::Panes, Side::Canvas] {
+                    harness.act(|view, window, cx| view.set_side(side, window, cx), cx);
+                    settle(&harness, cx);
+                }
+
+                assert!(harness.shown(cx).is_empty());
+                assert!(cx.debug_bounds("canvas").is_some());
+            }
+
+            #[gpui::test]
+            fn should_restart_an_agent_in_place(cx: &mut TestAppContext) {
+                let (harness, cx) = open(cx);
+                focus(&harness, &[9], cx);
+                let before = harness.pane(0, cx);
+                before.update(cx, |pane, _| {
+                    assert_eq!(pane.id(), id(9));
+                });
+                harness.deliver(
+                    ServerMessage::Exit {
+                        pane: id(9),
+                        code: Some(0),
+                    },
+                    cx,
+                );
+
+                harness.request(0, PaneRequest::RestartAgent, cx);
+                settle(&harness, cx);
+
+                assert_ne!(harness.pane(0, cx), before, "it attaches the new process");
+                assert_eq!(harness.focused(cx), Some(id(9)));
+                assert_eq!(
+                    harness.selected(cx),
+                    Some(id(1)),
+                    "the tabs stay as they are"
+                );
+            }
+
+            #[gpui::test]
+            fn should_show_a_channel_it_is_told_to(cx: &mut TestAppContext) {
+                let (harness, cx) = open(cx);
+                let snapshot = Snapshot {
+                    channels: vec![channel(5, id(1), "review", false)],
+                    ..Snapshot::default()
+                };
+                harness.act(
+                    |view, window, cx| view.set_snapshot(snapshot, window, cx),
+                    cx,
+                );
+                focus(&harness, &[9], cx);
+
+                harness.act(|view, window, cx| view.show_channel(id(5), window, cx), cx);
+                settle(&harness, cx);
+
+                assert!(harness.shown(cx).is_empty());
+                assert!(cx.debug_bounds("detail panel").is_some());
+            }
+
+            #[gpui::test]
+            fn should_name_the_channels_of_an_agent_alone(cx: &mut TestAppContext) {
+                let (harness, cx) = open(cx);
+                let member = agentdeck_client::types::ChannelMember {
+                    pane: id(9),
+                    role: agentdeck_core::ChannelRole::Member,
+                    name: "codex".into(),
+                };
+                let review = agentdeck_client::types::Channel {
+                    members: vec![member],
+                    ..channel(5, id(1), "review", false)
+                };
+                let snapshot = Snapshot {
+                    channels: vec![review, channel(6, id(1), "plan", false)],
+                    ..Snapshot::default()
+                };
+                harness.act(
+                    |view, window, cx| view.set_snapshot(snapshot, window, cx),
+                    cx,
+                );
+
+                focus(&harness, &[9], cx);
+                assert!(cx.debug_bounds("chip review").is_some());
+                assert!(cx.debug_bounds("chip plan").is_none());
+                focus(&harness, &[7, 9], cx);
+                assert!(cx.debug_bounds("chip review").is_none());
+            }
+
+            #[gpui::test]
+            fn should_ring_a_blocked_agent_without_resizing_it(cx: &mut TestAppContext) {
+                let (harness, cx) = open(cx);
+                focus(&harness, &[7], cx);
+                let before = cx.debug_bounds("pane terminal").expect("a terminal");
+                assert!(cx.debug_bounds("blocked ring").is_none());
+
+                harness.deliver(
+                    ServerMessage::State {
+                        pane: id(7),
+                        state: AgentState::Blocked,
+                    },
+                    cx,
+                );
+                settle(&harness, cx);
+
+                assert!(cx.debug_bounds("blocked ring").is_some());
+                assert_eq!(cx.debug_bounds("pane terminal"), Some(before));
+            }
         }
 
         #[gpui::test]

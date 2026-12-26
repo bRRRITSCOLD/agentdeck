@@ -5,7 +5,10 @@
 //! workspace has none.
 //!
 //! On the Canvas it counts the Workspace's agents that work and that are blocked (Penpot
-//! `Rollup`) in place of its New agent button: the canvas has its own (spec §15).
+//! `Rollup`) in place of its New agent button, since the canvas has its own, and has a button
+//! that opens or closes the detail panel (`TogglePanel`). While the Canvas focuses agents, it
+//! has "Back to canvas" in place of both (`ExitFocus`), after the channels of one agent
+//! focused alone (spec §15).
 //!
 //! Its New agent button opens the new agent dialog, its `…` menu opens the Edit workspace
 //! dialog, mutes or unmutes the workspace's notifications, archives it or opens the Delete
@@ -24,6 +27,7 @@ use gpui::{
     SharedString, Styled as _, Window, actions, div, px,
 };
 
+use crate::canvas::ChannelChip;
 use crate::gui_state::Side;
 use crate::new_agent::NewAgent;
 use crate::overview::AgentCounts;
@@ -53,6 +57,10 @@ actions!(
         ShowPanes,
         /// Shows the Pull requests side of the workspace shown.
         ShowPullRequests,
+        /// Opens or closes the detail panel of the Canvas shown.
+        TogglePanel,
+        /// Shows the canvas again in place of the agents it focuses.
+        LeaveFocus,
     ]
 );
 
@@ -68,6 +76,16 @@ pub fn pull_requests_label(prs: usize) -> String {
 /// The bar's height. Raw in Penpot too: no sizing token is 52px.
 const HEIGHT: f32 = 52.;
 
+/// What the bar has of the Canvas while that is the side shown.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OnCanvas {
+    /// The canvas, with its detail panel showing or not; `None` while there is nothing for the
+    /// panel to show.
+    Plane(Option<bool>),
+    /// The agents it focuses, with the channels of one focused alone.
+    Focus(Vec<ChannelChip>),
+}
+
 /// The workspace view's top bar.
 #[derive(IntoElement, Clone, Debug, PartialEq)]
 pub struct TopBar {
@@ -80,6 +98,8 @@ pub struct TopBar {
     agents: AgentCounts,
     /// The side shown, which the switch presses; no switch without one.
     side: Option<Side>,
+    /// What it has of the Canvas, shown on that side only.
+    canvas: OnCanvas,
 }
 
 impl TopBar {
@@ -92,6 +112,7 @@ impl TopBar {
             prs: 0,
             agents: AgentCounts::default(),
             side: None,
+            canvas: OnCanvas::Plane(None),
         }
     }
 
@@ -110,6 +131,12 @@ impl TopBar {
     /// The bar with its switch, `side` pressed; an archived workspace's shows none.
     pub fn side(mut self, side: Side) -> Self {
         self.side = Some(side);
+        self
+    }
+
+    /// The bar with what it has of the Canvas while that is the side shown.
+    pub fn canvas(mut self, canvas: OnCanvas) -> Self {
+        self.canvas = canvas;
         self
     }
 
@@ -181,7 +208,13 @@ impl RenderOnce for TopBar {
             .child(div().flex_1())
             .map(|bar| match (self.archived, self.side) {
                 (true, _) => bar.child(outline("unarchive", "Unarchive", UnarchiveWorkspace)),
-                (false, Some(Side::Canvas)) => bar.child(rollup(self.agents, cx)),
+                (false, Some(Side::Canvas)) => match self.canvas {
+                    OnCanvas::Plane(panel) => {
+                        (bar.child(rollup(self.agents, cx))).child(toggle_panel(panel))
+                    }
+                    OnCanvas::Focus(channels) => (bar.children(chips(channels, cx)))
+                        .child(outline("back to canvas", "Back to canvas", LeaveFocus)),
+                },
                 (false, _) => bar.child(outline("new agent", "New agent", NewAgent)),
             })
             .child(menu(self.archived, self.muted))
@@ -211,6 +244,44 @@ fn rollup(agents: AgentCounts, cx: &App) -> impl IntoElement + use<> {
         .text_color(muted)
         .children(count("working", StateDotState::Working, agents.working))
         .children(count("blocked", StateDotState::Blocked, agents.blocked))
+}
+
+/// Penpot `TogglePanel`: opens or closes the detail panel, filled while it `shows`, dead while
+/// there is nothing for it to show.
+fn toggle_panel(shows: Option<bool>) -> impl IntoElement {
+    div()
+        .debug_selector(|| "toggle panel".into())
+        .flex_none()
+        .child(
+            Button::new("toggle-panel")
+                .variant(match shows {
+                    Some(true) => ButtonVariant::Secondary,
+                    Some(false) | None => ButtonVariant::Ghost,
+                })
+                .size(ButtonSize::IconSm)
+                .icon(IconName::PanelRight)
+                .disabled(shows.is_none())
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(TogglePanel), cx)),
+        )
+}
+
+/// Penpot `Channels`: the channels of the agent focused; nothing without any.
+fn chips(channels: Vec<ChannelChip>, cx: &App) -> Option<impl IntoElement + use<>> {
+    (!channels.is_empty()).then(|| {
+        div()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(space::S2)
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(font_size::XS)
+                    .text_color(cx.theme().semantic().muted_foreground)
+                    .child("Channels"),
+            )
+            .children(channels)
+    })
 }
 
 /// The switch between the workspace's sides, `side` pressed, counting `prs`; tests find it as
@@ -379,6 +450,38 @@ mod tests {
                 assert!(cx.debug_bounds("0 working").is_none());
                 assert!(cx.debug_bounds("0 blocked").is_none());
                 assert_eq!(cx.debug_bounds("new agent").is_some(), new_agent);
+            }
+        }
+
+        #[gpui::test]
+        fn should_have_the_panels_button_on_the_canvas_and_the_way_back_in_focus(
+            cx: &mut TestAppContext,
+        ) {
+            cx.update(brrritscold_core_gpui::init);
+            let chip = ChannelChip {
+                name: "review".into(),
+                role: agentdeck_core::ChannelRole::Member,
+            };
+            let agents = AgentCounts {
+                working: 1,
+                blocked: 0,
+            };
+            for (side, canvas, toggle, back) in [
+                (Side::Canvas, OnCanvas::Plane(Some(true)), true, false),
+                (Side::Canvas, OnCanvas::Plane(None), true, false),
+                (Side::Canvas, OnCanvas::Focus(vec![chip]), false, true),
+                (Side::Panes, OnCanvas::Plane(None), false, false),
+            ] {
+                let bar = TopBar::new("agentdeck").agents(agents);
+                let bar = bar.side(side).canvas(canvas);
+                let window = cx.add_window(|_, _| Shows(bar));
+                let cx = VisualTestContext::from_window(*window, cx).into_mut();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+
+                assert_eq!(cx.debug_bounds("toggle panel").is_some(), toggle);
+                assert_eq!(cx.debug_bounds("1 working").is_some(), toggle);
+                assert_eq!(cx.debug_bounds("back to canvas").is_some(), back);
+                assert_eq!(cx.debug_bounds("chip review").is_some(), back);
             }
         }
 

@@ -74,8 +74,9 @@ use crate::sidebar::{Alerts, Selection, SidebarEvent, SidebarView};
 use crate::sync_parts::OpenSettings;
 use crate::title_bar::{Close, Minimize, TitleBar, ToggleMaximize};
 use crate::top_bar::{
-    ArchiveWorkspace, DeleteWorkspace, EditWorkspace, LinkRepository, MuteWorkspace, ShowCanvas,
-    ShowPanes, ShowPullRequests, TopBar, UnarchiveWorkspace, UnmuteWorkspace,
+    ArchiveWorkspace, DeleteWorkspace, EditWorkspace, LeaveFocus, LinkRepository, MuteWorkspace,
+    ShowCanvas, ShowPanes, ShowPullRequests, TogglePanel, TopBar, UnarchiveWorkspace,
+    UnmuteWorkspace,
 };
 use crate::workspace::{WorkspaceView, failed};
 
@@ -693,7 +694,7 @@ impl Shell {
             notifications::Target::Channel { workspace, .. } => (self.workspace.as_ref())
                 .is_some_and(|view| {
                     let view = view.read(cx);
-                    view.workspace() == workspace && view.side() == Side::Canvas
+                    view.workspace() == workspace && view.shows_canvas()
                 }),
             notifications::Target::Pr(_) | notifications::Target::PullRequests => {
                 self.selection == Some(Selection::PullRequests)
@@ -1134,6 +1135,16 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|this, _: &ShowPullRequests, window, cx| {
                 this.show_side(Side::PullRequests, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &TogglePanel, window, cx| {
+                if let Some(view) = &this.workspace {
+                    view.update(cx, |view, cx| view.toggle_panel(window, cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &LeaveFocus, window, cx| {
+                if let Some(view) = &this.workspace {
+                    view.update(cx, |view, cx| view.leave_focus(window, cx));
+                }
             }))
             .on_action(cx.listener(|this, _: &ToggleCanvas, window, cx| {
                 this.toggle_side(Side::Canvas, window, cx);
@@ -1981,6 +1992,37 @@ mod tests {
         }
 
         #[gpui::test]
+        fn should_close_the_panel_and_leave_focus_from_the_top_bar(cx: &mut TestAppContext) {
+            cx.update(crate::keymap::init);
+            let api = daemon();
+            api.set_panes(vec![agentdeck_client::types::Pane {
+                agent: Some(agentdeck_core::Agent::Claude),
+                kind: agentdeck_core::PaneKind::Agent,
+                ..crate::pane::fixtures::shell_pane(7, id(1))
+            }]);
+            let (harness, cx) = Harness::open(api, cx);
+            click_side(&harness, Side::Canvas, cx);
+            click(&harness, "toggle panel", cx);
+            cx.simulate_keystrokes("tab");
+            harness.settle(cx);
+            assert!(
+                shows("detail panel", cx),
+                "the click did nothing with nothing selected"
+            );
+
+            click(&harness, "toggle panel", cx);
+            assert!(!shows("detail panel", cx));
+            click(&harness, "toggle panel", cx);
+            assert!(shows("detail panel", cx));
+
+            cx.simulate_keystrokes("enter");
+            harness.settle(cx);
+            assert!(shows("canvas focus", cx) && !shows("canvas", cx));
+            click(&harness, "back to canvas", cx);
+            assert!(!shows("canvas focus", cx) && shows("canvas", cx));
+        }
+
+        #[gpui::test]
         fn should_open_new_agent_from_the_canvas(cx: &mut TestAppContext) {
             let (harness, cx) = open(cx);
             click_side(&harness, Side::Canvas, cx);
@@ -2530,6 +2572,7 @@ mod tests {
             fn new(api: Arc<FakeApi>, cx: &mut TestAppContext) -> Open {
                 cx.update(brrritscold_core_gpui::init);
                 cx.update(crate::terminal::init);
+                cx.update(crate::keymap::init);
                 let notifier = Rc::new(FakeNotifier::default());
                 let connector = Rc::new(FakeConnector::default());
                 let remote = connector.then_connect_to(api.clone());
@@ -2579,6 +2622,23 @@ mod tests {
 
             fn click(&mut self, tag: &str) {
                 self.cx.cx.update(|cx| self.notifier.click(tag, cx));
+                self.settle();
+            }
+
+            /// Shows workspace `n`, on its Canvas.
+            fn show_canvas(&mut self, n: u32) {
+                let shell = self.shell.clone();
+                self.cx.update(|window, cx| {
+                    shell.update(cx, |shell, cx| {
+                        let view = shell
+                            .show_workspace(id(n), window, cx)
+                            .expect("a workspace");
+                        view.update(cx, |view, cx| {
+                            view.set_side(crate::gui_state::Side::Canvas, window, cx);
+                        });
+                    });
+                });
+                self.settle();
                 self.settle();
             }
 
@@ -2692,6 +2752,25 @@ mod tests {
                 open.turn(7, AgentState::Blocked);
 
                 assert_eq!(open.shown().len(), 1);
+            }
+
+            #[gpui::test]
+            fn should_leave_out_an_agent_in_focus_but_not_its_card(cx: &mut TestAppContext) {
+                let mut open = Open::new(daemon(), cx);
+                open.show_canvas(1);
+
+                open.turn(7, AgentState::Blocked);
+                assert_eq!(open.shown().len(), 1, "a card alone isn't it seen");
+                // The first card's, pane 7's.
+                open.cx.simulate_keystrokes("tab enter");
+                open.settle();
+                assert_eq!(open.notifier.open().len(), 0, "seen now");
+
+                open.turn(7, AgentState::Working);
+                open.turn(7, AgentState::Blocked);
+                assert_eq!(open.shown().len(), 1);
+                open.turn(9, AgentState::Blocked);
+                assert_eq!(open.shown().len(), 2);
             }
 
             #[gpui::test]
@@ -2893,14 +2972,7 @@ mod tests {
                 let api = daemon();
                 with_channel(&api, false);
                 let mut open = Open::new(api.clone(), cx);
-                let shell = open.shell.clone();
-                open.cx.update(|window, cx| {
-                    shell.update(cx, |shell, cx| {
-                        let view = shell.show_workspace(id(2), window, cx).expect("api");
-                        view.update(cx, |view, cx| view.set_side(Side::Canvas, window, cx));
-                    });
-                });
-                open.settle();
+                open.show_canvas(2);
 
                 with_channel(&api, true);
                 open.send(ServerMessage::Changed {
@@ -2909,6 +2981,24 @@ mod tests {
                 });
 
                 assert!(open.shown().is_empty());
+            }
+
+            #[gpui::test]
+            fn should_notify_when_one_pauses_behind_an_agent_in_focus(cx: &mut TestAppContext) {
+                let api = daemon();
+                with_channel(&api, false);
+                let mut open = Open::new(api.clone(), cx);
+                open.show_canvas(2);
+                open.cx.simulate_keystrokes("tab enter");
+                open.settle();
+
+                with_channel(&api, true);
+                open.send(ServerMessage::Changed {
+                    entity: Entity::Channel,
+                    id: id::<agentdeck_core::ChannelId>(5).to_string(),
+                });
+
+                assert_eq!(open.shown().len(), 1);
             }
         }
 

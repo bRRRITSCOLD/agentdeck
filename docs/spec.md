@@ -717,7 +717,7 @@ Two agents that answer each other would never stop, so a channel pauses itself:
 - The **20th agent post in a row** is still delivered, and the channel is **paused** after it (`paused_after` is that post).
 - While paused, agents can still post. Those posts are stored and **held**: no member gets them.
 - **Resuming** sets the count to 0 and releases the held posts, in order. The user resumes it from the canvas or with `channel resume`. **A post from the user resumes it too**, and comes after the held ones.
-- The GUI raises one notification per pause (§11 Notifications), tagged `channel:<id>`: "#impl is paused" / "20 agent posts in a row · <workspace>". A click opens the Workspace on its Canvas side, with the hub selected and in view (§15). As with panes, a Muted Workspace's channels notify nothing, nor does a pause while that side shows in a focused window.
+- The GUI raises one notification per pause (§11 Notifications), tagged `channel:<id>`: "#impl is paused" / "20 agent posts in a row · <workspace>". A click opens the Workspace on its Canvas side, with the hub selected and in view (§15). As with panes, a Muted Workspace's channels notify nothing, nor does a pause while that Workspace's canvas shows in a focused window; behind Focus (§15) it does.
 - The 20 is fixed; there is no setting.
 
 ### API
@@ -821,7 +821,7 @@ CREATE TABLE canvas_nodes (          -- where the user, or the GUI for them, put
   - `branch` and `repository`: the branch its current folder has checked out, from the repo's `HEAD`, and the `owner/name` that folder's remote gives (§3, Suggestions). Null outside a repo, on a detached HEAD, or with no GitHub remote. Read with the current folder (§6), so an idle pane costs nothing, and off the state timer, so a slow `git` holds nothing up: the branch each time, the remotes only once the repo's `config` file has changed. A change is sent as a `changed` pane.
 - `last_line` and `active_at` go to every client as `{"t":"activity","pane":"<id>","line":"…","at":"…"}`, at most once a second per pane, the last change always, not as a `changed`, which would have every client reread the pane. None of these is stored: after a daemon restart they are null until the pane prints.
 - An agent's **open PRs** are the kept, open ones (§8) in its `repository` whose head is its `branch`.
-- A card's `…` and its context menu hold **Focus**, **Show in Panes**, **Rename agent**, **Copy pane id** and **Close pane**, which asks first as in Panes. Until Focus is built, the expand button, a double-click and Enter do Show in Panes. Rename agent is also in the pane's `…` menu on the Panes side, and New agent has an optional Name.
+- A card's `…` and its context menu hold **Focus**, **Show in Panes**, **Rename agent**, **Copy pane id** and **Close pane**, which asks first as in Panes. Rename agent is also in the pane's `…` menu on the Panes side, and New agent has an optional Name.
 
 ### Live terminals
 
@@ -839,8 +839,9 @@ CREATE TABLE canvas_nodes (          -- where the user, or the GUI for them, put
 
 ### Selecting and focusing
 
-- A click selects a card or a hub; Shift-click adds or removes a card. A hub is only ever selected alone. With several cards selected, or nothing, there is no panel.
-- With one card selected, the **detail panel** (340px, right) shows its state, name, CLI, folder and branch; its channels, each with its role, member count and **Leave**, and a `+` that lists the others to join, the way in without a drag; and **Send to <name>**, which submits its text with `when: "idle"` (§4) and says "Typed in when <name> is idle".
+- A click selects a card or a hub; Shift-click adds or removes a card. A hub is only ever selected alone. A right-click selects what it is on, unless that is selected already. With several cards selected, or nothing, there is no panel.
+- The panel opens once the mouse button is up, so never under a drag, and a node it would cover is brought back into view. Closed, it stays closed until its button in the top bar opens it, or a hub is opened: by a double-click, Enter or the pause's notification.
+- With one card selected, the **detail panel** (340px, right) shows its state, name, CLI, folder and branch; its channels, each with its role, member count and **Leave**, and a `+` that lists the others to join as a member, the way in without a drag ("Not in any channel yet." with none); and **Send to <name>**, which submits its text with `when: "idle"` (§4) and says "Typed in when <name> is idle".
 - With a hub selected, the same panel is the **channel panel**, the way to read a channel and post to it:
   - **Header:** `#` and its name, how many members it has, a `…` with the hub's menu, and close.
   - **Paused:** "Paused after 20 agent posts in a row", how many posts are held, and **Resume**. Left out while it isn't paused.
@@ -848,9 +849,9 @@ CREATE TABLE canvas_nodes (          -- where the user, or the GUI for them, put
   - **Posts:** the newest 50 (§14), oldest first and opened at the end, each with its author (**You** for the user), its time and its whole text. Scrolling to the top reads the 50 before. While the channel is paused its newest `held` posts are marked **held**. A new post keeps the list at the end only if it was there. With none: "No posts yet."
   - **Post to #<name>:** posts as the user, and says "Each agent gets it once it is idle", or "Posting resumes #<name>" while it is paused. A refused post stays in the box.
   - It reads the channel and its posts when it opens and on each `changed channel` with that id. A double-click on the hub, or Enter, puts the keyboard in the box.
-- In both boxes Enter sends and Shift-Enter starts a new line.
-- **Focus** (a card's expand button, a double-click, or Enter) shows one to three selected agents' live terminals side by side in place of the canvas, blocked ones ringed, with **Back to canvas** in the top bar and, for one agent, its channels. These are full terminals, as on the Panes side: the focused one takes the keyboard and its size becomes the pane's (`primary`, §5). Going back to Panes gives it the split's size again.
-- Focus is a view, not a layout: the tabs don't change and nothing is remembered. With four or more selected it is disabled.
+- In both boxes Enter sends, Shift-Enter starts a new line and Escape gives the canvas the keyboard back. Text not sent yet stays in its box while something else is selected, and text the daemon refuses stays too, with a toast.
+- **Focus** (a card's expand button or menu, Enter, or a double-click, which selects that card alone) shows one to three selected agents' live terminals side by side, in tab and layout order, in place of the canvas, blocked ones ringed, with **Back to canvas** in the top bar and, for one agent, its channels. These are full terminals, as on the Panes side: the focused one takes the keyboard and its size becomes the pane's (`primary`, §5). Going back to Panes gives it the split's size again. From a card that isn't selected, its button and menu focus that agent alone.
+- Focus is a view, not a layout: the tabs don't change and nothing is remembered, and a pane's `…` menu has no Split there. With four or more selected it is disabled. Each terminal is headed by its agent's name. A pane that closes drops out, and the last one's closing, Back to canvas or showing another side ends Focus; the canvas is then as it was left.
 - **Seen:** a pane counts as seen, for alerts and `done` (§7, §11), while its terminal shows in Focus, or has the keyboard on the canvas. A card alone doesn't count.
 
 ### Testing
