@@ -461,7 +461,7 @@ mod daemon_restart {
         env.ok(&["daemon", "restart"]);
 
         eventually("the agent to resume", || {
-            agent_argv(&env, id).filter(|argv| argv == &["--resume", session])
+            agent_argv(&env, id).filter(|argv| argv[..2] == ["--resume", session])
         });
     }
 

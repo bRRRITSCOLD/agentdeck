@@ -192,7 +192,7 @@ impl Restarter {
         let codex_agent = agent.filter(|_| fresh);
         let codex_sessions = codex::sessions_before(codex_agent, &launch);
         let spawned = match agent {
-            Some(agent) => self.terminals.spawn(id, launch, agent.as_str()),
+            Some(agent) => super::spawn(&self.terminals, id, launch, agent),
             None => self.terminals.spawn_shell(id, launch),
         };
         if let Err(err) = spawned {

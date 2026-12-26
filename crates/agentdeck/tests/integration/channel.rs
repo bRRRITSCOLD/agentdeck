@@ -63,8 +63,10 @@ mod send {
 
         assert_eq!(printed(sent), "posted to #impl\n");
         assert_eq!(log(&env), ["claude: Ready for review"]);
+        let post =
+            "#impl (claude): Ready for review\n(agentdeck channel, where your name is claude-2.";
         eventually("the post to reach the other agent", || {
-            (agent_typed(&env, &other) == "#impl (claude): Ready for review\n").then_some(())
+            agent_typed(&env, &other).starts_with(post).then_some(())
         });
         assert_eq!(agent_typed(&env, &lead), "");
     }

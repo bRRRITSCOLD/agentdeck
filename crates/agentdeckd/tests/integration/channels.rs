@@ -840,12 +840,19 @@ async fn ready(daemon: &TestDaemon, pane: PaneId, agent: Agent) {
     in_state(&daemon.client, pane, AgentState::Idle).await;
 }
 
-/// Waits until the agents in `pane` have been sent exactly `prompts`.
+/// What was typed into `pane`, less the hint under each delivery.
+fn typed_posts(daemon: &TestDaemon, pane: PaneId) -> String {
+    (typed(daemon, pane).split_inclusive('\n'))
+        .filter(|line| !line.starts_with("(agentdeck channel"))
+        .collect()
+}
+
+/// Waits until the agents in `pane` have been sent exactly `prompts`, less the hints.
 async fn sent(daemon: &TestDaemon, pane: PaneId, prompts: &str) {
     let mut last = String::new();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     while tokio::time::Instant::now() < deadline {
-        last = typed(daemon, pane);
+        last = typed_posts(daemon, pane);
         if last == prompts {
             return;
         }
@@ -908,6 +915,51 @@ mod delivery {
             .expect("post");
         sent(&daemon, poster, "#impl (user): Thanks\n").await;
         assert_eq!(typed(&daemon, outsider), "");
+    }
+
+    #[tokio::test]
+    async fn should_say_under_the_posts_who_the_agent_is_and_how_to_answer() {
+        let daemon = TestDaemon::start().await;
+        let client = &daemon.client;
+        let place = Place::new(&daemon).await;
+        idle(&daemon, &place, Agent::Claude).await;
+        let pane = idle(&daemon, &place, Agent::Claude).await;
+        let member = [(pane, ChannelRole::Member)];
+        let channel = make(client, place.workspace.id, "impl", &member).await;
+
+        post(client, channel.id, None, "Ready?")
+            .await
+            .expect("post");
+
+        sent(&daemon, pane, "#impl (user): Ready?\n").await;
+        assert_eq!(
+            typed(&daemon, pane),
+            "#impl (user): Ready?\n\
+             (agentdeck channel, where your name is claude-2. Answer there only what is for you \
+             or for everyone: agentdeck send impl \"<text>\")\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn should_not_tell_a_listener_how_to_post() {
+        let daemon = TestDaemon::start().await;
+        let client = &daemon.client;
+        let place = Place::new(&daemon).await;
+        let pane = idle(&daemon, &place, Agent::Codex).await;
+        let listener = [(pane, ChannelRole::Listener)];
+        let channel = make(client, place.workspace.id, "impl", &listener).await;
+
+        post(client, channel.id, None, "Ready?")
+            .await
+            .expect("post");
+
+        sent(&daemon, pane, "#impl (user): Ready?\n").await;
+        assert_eq!(
+            typed(&daemon, pane),
+            "#impl (user): Ready?\n\
+             (agentdeck channel, where your name is codex. You only listen to #impl, so you \
+             can't post there.)\n"
+        );
     }
 
     #[tokio::test]

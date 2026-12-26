@@ -1,19 +1,24 @@
 //! Launching agents (spec §6): the argv each agent CLI starts and resumes with. agentdeck
 //! gives an agent no prompt: it reads its own CLAUDE.md or AGENTS.md, and work reaches it by
-//! pasting or `agentdeck agent send`.
+//! pasting, `agentdeck agent send` or a channel.
 //!
+//! - [`brief`]: what agentdeck tells an agent about channels.
 //! - [`codex`]: finding the session id a Codex pane's CLI chose.
 //! - [`hosted`]: finding the session an agent hosted in a shell pane ran, once it leaves.
 //! - [`restart`]: starting an exited pane again, afresh once when its resume fails at once.
 //! - [`resume`]: re-spawning the panes that were alive when the daemon last stopped.
 
+pub mod brief;
 pub mod codex;
 pub mod hosted;
 pub mod restart;
 pub mod resume;
 
-use agentdeck_core::Agent;
+use agentdeck_core::{Agent, PaneId};
 use uuid::Uuid;
+
+use crate::terminal::Terminals;
+use crate::terminal::pane::{Launch, SpawnError};
 
 /// How agentdeck starts an agent CLI.
 #[derive(Debug, PartialEq, Eq)]
@@ -39,6 +44,18 @@ pub fn launch(agent: Agent) -> Option<AgentLaunch> {
         Agent::Other => return None,
     };
     Some(AgentLaunch { argv, session_id })
+}
+
+/// Starts `launch` as `agent`'s pane `id`, told about channels ([`brief::launch_args`]). The
+/// pane's row keeps the argv without that.
+pub fn spawn(
+    terminals: &Terminals,
+    id: PaneId,
+    mut launch: Launch,
+    agent: Agent,
+) -> Result<(), SpawnError> {
+    launch.argv.extend(brief::launch_args(agent));
+    terminals.spawn(id, launch, agent.as_str())
 }
 
 /// What a pane that was alive when the daemon stopped resumes with: its agent's resume

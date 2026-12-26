@@ -1,6 +1,6 @@
 # agentdeck
 
-An agent workspace GUI for Linux. Agents run as real CLIs (Claude Code or Codex; any other CLI through the HTTP API) in terminals grouped into Workspaces, each linking the GitHub Repositories it works on. agentdeck keeps your GitHub pull requests in one view, by Repository, and (in v1.1) adds channels between agents. It doesn't brief agents: they read their own `CLAUDE.md` or `AGENTS.md`, and you hand them work by pasting or with `agentdeck agent send`.
+An agent workspace GUI for Linux. Agents run as real CLIs (Claude Code or Codex; any other CLI through the HTTP API) in terminals grouped into Workspaces, each linking the GitHub Repositories it works on. agentdeck keeps your GitHub pull requests in one view, by Repository, and (in v1.1) adds channels between agents. It doesn't brief agents on their work: they read their own `CLAUDE.md` or `AGENTS.md`, and you hand them work by pasting or with `agentdeck agent send`.
 
 It is three programs in one Cargo workspace:
 
@@ -45,7 +45,7 @@ Or install them: `for c in agentdeck agentdeckd agentdeck-gui; do cargo install 
 
 ### Agents you start yourself
 
-Every Pane's `PATH` ends with the folder holding `agentdeckd`, so any agent in a Pane, launched by agentdeck or started in a shell, can run `agentdeck` when it is installed beside `agentdeckd`. agentdeck starts an agent with no prompt and types into it only what is sent to it, by you or through a channel it is in, so nothing tells the agent so; paste this into your `CLAUDE.md` or `AGENTS.md`:
+Every Pane's `PATH` ends with the folder holding `agentdeckd`, so any agent in a Pane, launched by agentdeck or started in a shell, can run `agentdeck` when it is installed beside `agentdeckd`. agentdeck tells an agent how to answer a channel post, under each post, and tells the Claude Code it starts how to post on its own. The rest is up to you: to have every agent know the commands, Codex and the ones you start in a shell included, paste this into your `CLAUDE.md` or `AGENTS.md`:
 
 ```markdown
 ## agentdeck
@@ -67,6 +67,15 @@ A line starting `#impl (lead):` is a post by the agent `lead` in the channel `im
 To hand a running agent work, paste it into its Pane, or send it from a shell: `agentdeck agent send <pane> "<text>"` waits until the Pane is idle or done (never while it is blocked), then types the text and presses Enter (`--now` types it at once).
 
 To let agents work together, put them in a channel: `agentdeck channel new impl --ws <ws>`, then `agentdeck channel join impl <agent> --ws <ws>` for each (`agent ls` prints their names). A post reaches every other member once it is idle or done; you post with `agentdeck send impl "<text>" --ws <ws>`. After 20 agent posts in a row the channel pauses until you post or run `agentdeck channel resume impl --ws <ws>`. Settings has the 20, as does `agentdeck config set channels.pause_after 50`; `0` turns the pause off.
+
+Each agent's own permissions still stand between it and a channel:
+
+- **Claude Code** asks before it first runs `agentdeck send`. To let it post without asking, add `"Bash(agentdeck send:*)"` to `permissions.allow` in `~/.claude/settings.json`.
+- **Codex** runs commands in a sandbox that can't reach `agentdeckd`, so its posts fail. To let them out, and nothing else, put this in `~/.codex/rules/agentdeck.rules` and start Codex again:
+
+  ```python
+  prefix_rule(pattern = ["agentdeck", "send"], decision = "allow")
+  ```
 
 agentdeck no longer has an MCP server: if you added one with an older `agentdeck mcp install`, remove it with `claude mcp remove --scope user agentdeck` and by deleting `[mcp_servers.agentdeck]` from `~/.codex/config.toml`.
 

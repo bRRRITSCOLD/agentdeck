@@ -8,7 +8,7 @@ use agentdeck_client::Client;
 use agentdeck_client::types::{InputWhen, Pane, PaneInput};
 use agentdeck_core::{Agent, AgentState, PaneId, PaneKind};
 
-use crate::support::agents::{args, codex_session, launches, typed};
+use crate::support::agents::{args, briefs, codex_session, launches, typed};
 use crate::support::terminal::{Place, eventually, holds_for, in_state, printed, sh};
 use crate::support::{TestDaemon, error_response};
 
@@ -199,6 +199,42 @@ mod post_v1_panes {
             .await;
             assert_eq!(found, written);
         }
+    }
+}
+
+mod brief {
+    use super::*;
+
+    #[tokio::test]
+    async fn should_tell_claude_about_channels_at_every_start_and_leave_it_out_of_the_row() {
+        let daemon = TestDaemon::start().await;
+        let place = Place::new(&daemon).await;
+        let claude = place.launch(&daemon.client, Agent::Claude).await;
+        in_state(&daemon.client, claude.id, AgentState::Idle).await;
+        let (_, dirs) = daemon.terminate();
+        std::fs::write(place.dir.join("lost-session"), "").expect("losing the session");
+
+        let daemon = TestDaemon::start_in(dirs).await;
+
+        // As it started, as it resumed, and as it started afresh without its session.
+        launched(&daemon, claude.id, 3).await;
+        let briefs = briefs(&daemon, claude.id);
+        let brief = briefs[0].as_deref().expect("a brief");
+        assert!(brief.contains("agentdeck send impl"), "{brief}");
+        assert!(briefs.iter().all(|told| told.as_deref() == Some(brief)));
+        let row = pane(&daemon.client, claude.id).await;
+        assert_eq!(row.argv.len(), 3, "claude and its session: {:?}", row.argv);
+    }
+
+    #[tokio::test]
+    async fn should_start_codex_with_nothing_of_agentdecks() {
+        let daemon = TestDaemon::start().await;
+        let place = Place::new(&daemon).await;
+
+        let codex = place.launch(&daemon.client, Agent::Codex).await;
+
+        launched(&daemon, codex.id, 1).await;
+        assert_eq!(briefs(&daemon, codex.id), [None]);
     }
 }
 
