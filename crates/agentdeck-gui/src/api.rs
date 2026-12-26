@@ -833,11 +833,12 @@ pub(crate) mod fake {
 
     use super::*;
 
-    /// The daemon's defaults: the system theme, a 90-day PR cutoff, `xdg-open` and asking
-    /// before quitting, nothing overridden.
+    /// The daemon's defaults: the system theme, a 90-day PR cutoff, `xdg-open`, asking before
+    /// quitting and channels pausing after 20 agent posts, nothing overridden.
     pub fn default_settings() -> Settings {
         use agentdeck_client::types::{
-            AppearanceSettings, GuiSettings, PrSyncSettings, TerminalSettings, ThemePreference,
+            AppearanceSettings, ChannelsSettings, GuiSettings, PrSyncSettings, TerminalSettings,
+            ThemePreference,
         };
 
         Settings {
@@ -849,6 +850,7 @@ pub(crate) mod fake {
                 file_opener: agentdeck_core::opener::DEFAULT.into(),
             },
             gui: GuiSettings { confirm_quit: true },
+            channels: ChannelsSettings { pause_after: 20 },
             overridden_by_env: Vec::new(),
         }
     }
@@ -1909,6 +1911,9 @@ pub(crate) mod fake {
             }
             if let Some(confirm) = patch.gui.as_ref().and_then(|g| g.confirm_quit) {
                 settings.gui.confirm_quit = confirm;
+            }
+            if let Some(posts) = patch.channels.as_ref().and_then(|c| c.pause_after) {
+                settings.channels.pause_after = posts;
             }
             self.set_settings(settings.clone());
             self.settings_patches.lock().unwrap().push(patch);

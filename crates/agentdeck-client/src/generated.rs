@@ -78,7 +78,7 @@ pub mod types {
         pub members: ::std::vec::Vec<ChannelMember>,
         ///Its name, without a `#`, unique in its Workspace.
         pub name: ::std::string::String,
-        ///Whether it paused itself after 20 of them (spec §14): it holds the agents' posts until the user resumes it or posts.
+        ///Whether it paused itself after as many of them as `channels.pause_after` says (spec §14): it holds the agents' posts until the user resumes it or posts.
         pub paused: bool,
         ///The Workspace it belongs to.
         pub workspace_id: agentdeck_core::WorkspaceId,
@@ -111,6 +111,29 @@ pub mod types {
     }
     impl ChannelPatch {
         pub fn builder() -> builder::ChannelPatch {
+            Default::default()
+        }
+    }
+    ///`[channels]` in a [`SettingsPatch`]: its schema only, since `config::validate` reads the JSON itself.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Default, PartialEq)]
+    pub struct ChannelsPatch {
+        ///A new `channels.pause_after`.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub pause_after: ::std::option::Option<u32>,
+    }
+    impl ChannelsPatch {
+        pub fn builder() -> builder::ChannelsPatch {
+            Default::default()
+        }
+    }
+    ///`[channels]`: how channels behave (spec §14).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+    pub struct ChannelsSettings {
+        ///`channels.pause_after`: how many agent posts in a row, with none from the user, pause a channel; `0` for never.
+        pub pause_after: u32,
+    }
+    impl ChannelsSettings {
+        pub fn builder() -> builder::ChannelsSettings {
             Default::default()
         }
     }
@@ -1020,6 +1043,9 @@ pub mod types {
     pub struct Settings {
         ///`[appearance]`.
         pub appearance: AppearanceSettings,
+        ///`[channels]`. Its default stands in when a daemon from before it answers.
+        #[serde(default = "defaults::settings_channels")]
+        pub channels: ChannelsSettings,
         ///`[gui]`.
         pub gui: GuiSettings,
         ///The dotted keys (`pr_sync.max_age_days`) whose value comes from an environment variable, not `config.toml`. A PATCH of one is written to the file, but the variable still wins until the daemon runs without it.
@@ -1042,6 +1068,9 @@ pub mod types {
         ///`[appearance]` keys to change.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub appearance: ::std::option::Option<AppearancePatch>,
+        ///`[channels]` keys to change.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub channels: ::std::option::Option<ChannelsPatch>,
         ///`[gui]` keys to change.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub gui: ::std::option::Option<GuiPatch>,
@@ -1807,6 +1836,86 @@ pub mod types {
             fn from(value: super::ChannelPatch) -> Self {
                 Self {
                     name: Ok(value.name),
+                }
+            }
+        }
+        #[derive(Clone, Debug)]
+        pub struct ChannelsPatch {
+            pause_after: ::std::result::Result<::std::option::Option<u32>, ::std::string::String>,
+        }
+        impl ::std::default::Default for ChannelsPatch {
+            fn default() -> Self {
+                Self {
+                    pause_after: Ok(Default::default()),
+                }
+            }
+        }
+        impl ChannelsPatch {
+            pub fn pause_after<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<::std::option::Option<u32>>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.pause_after = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for pause_after: {e}"));
+                self
+            }
+        }
+        impl ::std::convert::TryFrom<ChannelsPatch> for super::ChannelsPatch {
+            type Error = super::error::ConversionError;
+            fn try_from(
+                value: ChannelsPatch,
+            ) -> ::std::result::Result<Self, super::error::ConversionError> {
+                Ok(Self {
+                    pause_after: value.pause_after?,
+                })
+            }
+        }
+        impl ::std::convert::From<super::ChannelsPatch> for ChannelsPatch {
+            fn from(value: super::ChannelsPatch) -> Self {
+                Self {
+                    pause_after: Ok(value.pause_after),
+                }
+            }
+        }
+        #[derive(Clone, Debug)]
+        pub struct ChannelsSettings {
+            pause_after: ::std::result::Result<u32, ::std::string::String>,
+        }
+        impl ::std::default::Default for ChannelsSettings {
+            fn default() -> Self {
+                Self {
+                    pause_after: Err("no value supplied for pause_after".to_string()),
+                }
+            }
+        }
+        impl ChannelsSettings {
+            pub fn pause_after<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<u32>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.pause_after = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for pause_after: {e}"));
+                self
+            }
+        }
+        impl ::std::convert::TryFrom<ChannelsSettings> for super::ChannelsSettings {
+            type Error = super::error::ConversionError;
+            fn try_from(
+                value: ChannelsSettings,
+            ) -> ::std::result::Result<Self, super::error::ConversionError> {
+                Ok(Self {
+                    pause_after: value.pause_after?,
+                })
+            }
+        }
+        impl ::std::convert::From<super::ChannelsSettings> for ChannelsSettings {
+            fn from(value: super::ChannelsSettings) -> Self {
+                Self {
+                    pause_after: Ok(value.pause_after),
                 }
             }
         }
@@ -4609,6 +4718,7 @@ pub mod types {
         #[derive(Clone, Debug)]
         pub struct Settings {
             appearance: ::std::result::Result<super::AppearanceSettings, ::std::string::String>,
+            channels: ::std::result::Result<super::ChannelsSettings, ::std::string::String>,
             gui: ::std::result::Result<super::GuiSettings, ::std::string::String>,
             overridden_by_env: ::std::result::Result<
                 ::std::vec::Vec<::std::string::String>,
@@ -4621,6 +4731,7 @@ pub mod types {
             fn default() -> Self {
                 Self {
                     appearance: Err("no value supplied for appearance".to_string()),
+                    channels: Ok(super::defaults::settings_channels()),
                     gui: Err("no value supplied for gui".to_string()),
                     overridden_by_env: Err("no value supplied for overridden_by_env".to_string()),
                     pr_sync: Err("no value supplied for pr_sync".to_string()),
@@ -4637,6 +4748,16 @@ pub mod types {
                 self.appearance = value
                     .try_into()
                     .map_err(|e| format!("error converting supplied value for appearance: {e}"));
+                self
+            }
+            pub fn channels<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<super::ChannelsSettings>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.channels = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for channels: {e}"));
                 self
             }
             pub fn gui<T>(mut self, value: T) -> Self
@@ -4687,6 +4808,7 @@ pub mod types {
             ) -> ::std::result::Result<Self, super::error::ConversionError> {
                 Ok(Self {
                     appearance: value.appearance?,
+                    channels: value.channels?,
                     gui: value.gui?,
                     overridden_by_env: value.overridden_by_env?,
                     pr_sync: value.pr_sync?,
@@ -4698,6 +4820,7 @@ pub mod types {
             fn from(value: super::Settings) -> Self {
                 Self {
                     appearance: Ok(value.appearance),
+                    channels: Ok(value.channels),
                     gui: Ok(value.gui),
                     overridden_by_env: Ok(value.overridden_by_env),
                     pr_sync: Ok(value.pr_sync),
@@ -4709,6 +4832,10 @@ pub mod types {
         pub struct SettingsPatch {
             appearance: ::std::result::Result<
                 ::std::option::Option<super::AppearancePatch>,
+                ::std::string::String,
+            >,
+            channels: ::std::result::Result<
+                ::std::option::Option<super::ChannelsPatch>,
                 ::std::string::String,
             >,
             gui: ::std::result::Result<
@@ -4728,6 +4855,7 @@ pub mod types {
             fn default() -> Self {
                 Self {
                     appearance: Ok(Default::default()),
+                    channels: Ok(Default::default()),
                     gui: Ok(Default::default()),
                     pr_sync: Ok(Default::default()),
                     terminal: Ok(Default::default()),
@@ -4743,6 +4871,16 @@ pub mod types {
                 self.appearance = value
                     .try_into()
                     .map_err(|e| format!("error converting supplied value for appearance: {e}"));
+                self
+            }
+            pub fn channels<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<::std::option::Option<super::ChannelsPatch>>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.channels = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for channels: {e}"));
                 self
             }
             pub fn gui<T>(mut self, value: T) -> Self
@@ -4783,6 +4921,7 @@ pub mod types {
             ) -> ::std::result::Result<Self, super::error::ConversionError> {
                 Ok(Self {
                     appearance: value.appearance?,
+                    channels: value.channels?,
                     gui: value.gui?,
                     pr_sync: value.pr_sync?,
                     terminal: value.terminal?,
@@ -4793,6 +4932,7 @@ pub mod types {
             fn from(value: super::SettingsPatch) -> Self {
                 Self {
                     appearance: Ok(value.appearance),
+                    channels: Ok(value.channels),
                     gui: Ok(value.gui),
                     pr_sync: Ok(value.pr_sync),
                     terminal: Ok(value.terminal),
@@ -5269,6 +5409,11 @@ pub mod types {
         pub(super) fn pane_input_when() -> super::InputWhen {
             super::InputWhen::Now
         }
+        pub(super) fn settings_channels() -> super::ChannelsSettings {
+            super::ChannelsSettings {
+                pause_after: 20_u32,
+            }
+        }
     }
     /// Error types.
     pub mod error {
@@ -5481,7 +5626,7 @@ impl Client {
     }
     ///Posts to a channel, as the agent in `pane`, or as the user without one. The post is stored
     ///
-    ///before this answers, then typed into each other member's pane once its agent is idle or done. The 20th agent post in a row pauses the channel, which holds the agents' posts after it; the user's resumes it. Refusals: 400 `invalid_message` (blank, or over 16 KiB) and `unknown_pane`; 409 `not_member`, `listen_only`, `no_agent` (a shell that hosts no agent now) and `archived` (the channel's Workspace is).
+    ///before this answers, then typed into each other member's pane once its agent is idle or done. As many agent posts in a row as the setting `channels.pause_after` says pause the channel, which holds the agents' posts after them; the user's resumes it. Refusals: 400 `invalid_message` (blank, or over 16 KiB) and `unknown_pane`; 409 `not_member`, `listen_only`, `no_agent` (a shell that hosts no agent now) and `archived` (the channel's Workspace is).
     ///
     ///Sends a `POST` request to `/v1/channels/{id}/messages`
     ///

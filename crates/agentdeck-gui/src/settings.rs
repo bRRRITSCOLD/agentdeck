@@ -8,6 +8,8 @@
 //!   and saves it.
 //! - **Terminal:** "Open file paths with", `terminal.file_opener`, saved the same way. A
 //!   command that isn't an opener ([`FileOpener::parse`]) shows the field's error instead.
+//! - **Channels:** "Pause a channel after (agent posts)", `channels.pause_after`, saved the same
+//!   way; 0 turns the pause off.
 //! - **General:** "Ask before quitting while agents run", `gui.confirm_quit`, a Switch. Flipping
 //!   it shows the new value at once and saves it; a failed save puts the saved one back. The
 //!   quit dialog's Don't ask again turns it off through [`SettingsView::set_confirm_quit`].
@@ -23,7 +25,8 @@ use std::sync::Arc;
 
 use agentdeck_client::ApiError;
 use agentdeck_client::types::{
-    AppearancePatch, GuiPatch, PrSyncPatch, Settings, SettingsPatch, TerminalPatch, ThemePreference,
+    AppearancePatch, ChannelsPatch, GuiPatch, PrSyncPatch, Settings, SettingsPatch, TerminalPatch,
+    ThemePreference,
 };
 use agentdeck_core::opener::{FileOpener, OpenerError};
 use agentdeck_core::ws::{Entity as Changed, ServerMessage};
@@ -59,6 +62,12 @@ const DAYS_DESCRIPTION: &str = "0 syncs every open PR. Older PRs leave within 7 
 /// What the field shows for text that isn't a count of days.
 const NOT_DAYS: &str = "Enter a whole number of days, 0 or more.";
 
+/// The pause field's description: what 0 does, and what then stops nothing.
+const PAUSE_DESCRIPTION: &str = "Counts agent posts in a row, with none from you. 0 never pauses: agents that keep answering each other then don't stop on their own.";
+
+/// What the pause field shows for text that isn't a count of posts.
+const NOT_POSTS: &str = "Enter a whole number of posts, 0 or more.";
+
 /// What the opener field shows for a blank command.
 const NO_COMMAND: &str = "Enter a command, such as xdg-open {path}.";
 
@@ -93,9 +102,138 @@ pub fn preference(theme: ThemePreference) -> brrritscold_core_gpui::ThemePrefere
     }
 }
 
-/// The count of days `text` holds, ignoring the spaces around it.
-fn parse_days(text: &str) -> Option<u32> {
+/// The count `text` holds, ignoring the spaces around it.
+fn parse_count(text: &str) -> Option<u32> {
     text.trim().parse().ok()
+}
+
+/// A setting typed as text, saved on Enter or when its field loses focus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TextSetting {
+    /// "Sync PRs updated in the last (days)", `pr_sync.max_age_days`.
+    Days,
+    /// "Open file paths with", `terminal.file_opener`.
+    Opener,
+    /// "Pause a channel after (agent posts)", `channels.pause_after`.
+    PauseAfter,
+}
+
+impl TextSetting {
+    /// Its value in `settings`, as its field shows it.
+    fn shown(self, settings: &Settings) -> String {
+        match self {
+            TextSetting::Days => settings.pr_sync.max_age_days.to_string(),
+            TextSetting::Opener => settings.terminal.file_opener.clone(),
+            TextSetting::PauseAfter => settings.channels.pause_after.to_string(),
+        }
+    }
+
+    /// The patch that saves `text`, or why the field can't take it, in its words.
+    fn patch(self, text: &str) -> Result<SettingsPatch, &'static str> {
+        let mut patch = SettingsPatch::default();
+        match self {
+            TextSetting::Days => {
+                let max_age_days = Some(parse_count(text).ok_or(NOT_DAYS)?);
+                patch.pr_sync = Some(PrSyncPatch { max_age_days });
+            }
+            TextSetting::Opener => {
+                if let Some(why) = opener_error(text) {
+                    return Err(why);
+                }
+                let file_opener = Some(text.to_owned());
+                patch.terminal = Some(TerminalPatch { file_opener });
+            }
+            TextSetting::PauseAfter => {
+                let pause_after = Some(parse_count(text).ok_or(NOT_POSTS)?);
+                patch.channels = Some(ChannelsPatch { pause_after });
+            }
+        }
+        Ok(patch)
+    }
+
+    /// The toast's title when a save fails other than by the daemon refusing the value.
+    fn failed(self) -> &'static str {
+        match self {
+            TextSetting::Days => "Couldn't save the PR cutoff",
+            TextSetting::Opener => "Couldn't save the file opener",
+            TextSetting::PauseAfter => "Couldn't save the channel pause",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            TextSetting::Days => "Sync PRs updated in the last (days)",
+            TextSetting::Opener => "Open file paths with",
+            TextSetting::PauseAfter => "Pause a channel after (agent posts)",
+        }
+    }
+
+    fn description(self) -> &'static str {
+        match self {
+            TextSetting::Days => DAYS_DESCRIPTION,
+            TextSetting::Opener => OPENER_DESCRIPTION,
+            TextSetting::PauseAfter => PAUSE_DESCRIPTION,
+        }
+    }
+
+    /// What tests find its field by.
+    fn selector(self) -> &'static str {
+        match self {
+            TextSetting::Days => "settings days",
+            TextSetting::Opener => "settings opener",
+            TextSetting::PauseAfter => "settings pause after",
+        }
+    }
+}
+
+/// A [`TextSetting`]'s field.
+struct TextField {
+    input: Entity<InputState>,
+    /// Why the text typed wasn't saved, and that text, until it is edited.
+    error: Option<(SharedString, SharedString)>,
+    _events: Subscription,
+}
+
+impl TextField {
+    fn new(setting: TextSetting, window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
+        let input = cx.new(|cx| InputState::new(window, cx));
+        let _events = cx.subscribe_in(
+            &input,
+            window,
+            move |this, _, event, window, cx| match event {
+                InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                    this.save(setting, window, cx);
+                }
+                InputEvent::Change => this.edited(setting, cx),
+                InputEvent::Focus => {}
+            },
+        );
+        TextField {
+            input,
+            error: None,
+            _events,
+        }
+    }
+
+    /// Shows `text` unless the field is focused, so what is being typed stays.
+    fn show(&mut self, text: String, window: &mut Window, cx: &mut Context<SettingsView>) {
+        if self.input.read(cx).focus_handle(cx).is_focused(window) {
+            return;
+        }
+        self.input
+            .update(cx, |input, cx| input.set_value(text, window, cx));
+        self.error = None;
+    }
+
+    /// Drops the error once the field's text is no longer what was refused; whether it did.
+    fn edited(&mut self, cx: &mut Context<SettingsView>) -> bool {
+        let text = self.input.read(cx).value();
+        let stale = (self.error.as_ref()).is_some_and(|(_, refused)| *refused != text);
+        if stale {
+            self.error = None;
+        }
+        stale
+    }
 }
 
 /// The Settings view.
@@ -107,20 +245,13 @@ pub struct SettingsView {
     read: Option<Task<()>>,
     /// Whether a read runs, and whether a change came in meanwhile.
     rereads: Rereads,
-    /// "Sync PRs updated in the last (days)".
-    days: Entity<InputState>,
-    /// Why the days typed weren't saved, and the text that wasn't, until it is edited.
-    days_error: Option<(SharedString, SharedString)>,
-    /// "Open file paths with".
-    opener: Entity<InputState>,
-    /// Why the opener typed wasn't saved, and the text that wasn't, until it is edited.
-    opener_error: Option<(SharedString, SharedString)>,
+    days: TextField,
+    opener: TextField,
+    pause_after: TextField,
     /// The GitHub account and client ID, at the top of the GitHub section.
     github: Entity<GithubSection>,
     /// Scrolls the sections under the heading.
     scroll: ScrollHandle,
-    _days: Subscription,
-    _opener: Subscription,
     _events: Subscription,
 }
 
@@ -133,18 +264,6 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let days = cx.new(|cx| InputState::new(window, cx));
-        let _days = cx.subscribe_in(&days, window, |this, _, event, window, cx| match event {
-            InputEvent::PressEnter { .. } | InputEvent::Blur => this.save_days(window, cx),
-            InputEvent::Change => this.edited_days(cx),
-            InputEvent::Focus => {}
-        });
-        let opener = cx.new(|cx| InputState::new(window, cx));
-        let _opener = cx.subscribe_in(&opener, window, |this, _, event, window, cx| match event {
-            InputEvent::PressEnter { .. } | InputEvent::Blur => this.save_opener(window, cx),
-            InputEvent::Change => this.edited_opener(cx),
-            InputEvent::Focus => {}
-        });
         let _events = cx.subscribe_in(connection, window, |this, _, event, window, cx| {
             if let DaemonEvent::Message(
                 ServerMessage::Changed {
@@ -165,12 +284,9 @@ impl SettingsView {
             rereads: Rereads::default(),
             github,
             scroll: ScrollHandle::new(),
-            days,
-            days_error: None,
-            opener,
-            opener_error: None,
-            _days,
-            _opener,
+            days: TextField::new(TextSetting::Days, window, cx),
+            opener: TextField::new(TextSetting::Opener, window, cx),
+            pause_after: TextField::new(TextSetting::PauseAfter, window, cx),
             _events,
         };
         view.reread(window, cx);
@@ -198,28 +314,25 @@ impl SettingsView {
         cx.notify();
     }
 
-    /// Why the days typed weren't saved, if they weren't.
-    pub fn days_error(&self) -> Option<&SharedString> {
-        self.days_error.as_ref().map(|(why, _)| why)
-    }
-
-    /// Why the opener typed wasn't saved, if it wasn't.
-    pub fn opener_error(&self) -> Option<&SharedString> {
-        self.opener_error.as_ref().map(|(why, _)| why)
-    }
-
-    /// Drops the days field's error once its text is no longer what was refused.
-    fn edited_days(&mut self, cx: &mut Context<Self>) {
-        let text = self.days.read(cx).value();
-        if clear_if_edited(&mut self.days_error, &text) {
-            cx.notify();
+    fn field(&self, setting: TextSetting) -> &TextField {
+        match setting {
+            TextSetting::Days => &self.days,
+            TextSetting::Opener => &self.opener,
+            TextSetting::PauseAfter => &self.pause_after,
         }
     }
 
-    /// Drops the opener field's error once its text is no longer what was refused.
-    fn edited_opener(&mut self, cx: &mut Context<Self>) {
-        let text = self.opener.read(cx).value();
-        if clear_if_edited(&mut self.opener_error, &text) {
+    fn field_mut(&mut self, setting: TextSetting) -> &mut TextField {
+        match setting {
+            TextSetting::Days => &mut self.days,
+            TextSetting::Opener => &mut self.opener,
+            TextSetting::PauseAfter => &mut self.pause_after,
+        }
+    }
+
+    /// `setting`'s text was edited: an error about what it held goes.
+    fn edited(&mut self, setting: TextSetting, cx: &mut Context<Self>) {
+        if self.field_mut(setting).edited(cx) {
             cx.notify();
         }
     }
@@ -248,18 +361,14 @@ impl SettingsView {
     /// Shows `settings` and applies their theme. A field keeps what is being typed in it.
     fn show(&mut self, settings: Settings, window: &mut Window, cx: &mut Context<Self>) {
         Theme::set_preference(preference(settings.appearance.theme), cx);
-        if show_unless_typing(
-            &self.days,
-            settings.pr_sync.max_age_days.to_string(),
-            window,
-            cx,
-        ) {
-            self.days_error = None;
-        }
-        let opener = settings.terminal.file_opener.clone();
-        crate::terminal::open::set_file_opener(&opener, cx);
-        if show_unless_typing(&self.opener, opener, window, cx) {
-            self.opener_error = None;
+        crate::terminal::open::set_file_opener(&settings.terminal.file_opener, cx);
+        for setting in [
+            TextSetting::Days,
+            TextSetting::Opener,
+            TextSetting::PauseAfter,
+        ] {
+            let text = setting.shown(&settings);
+            self.field_mut(setting).show(text, window, cx);
         }
         self.settings = Some(settings);
         cx.notify();
@@ -329,9 +438,7 @@ impl SettingsView {
         cx.notify();
         let patch = SettingsPatch {
             appearance: Some(AppearancePatch { theme: Some(theme) }),
-            pr_sync: None,
-            terminal: None,
-            gui: None,
+            ..SettingsPatch::default()
         };
         let saving = self.api.update_settings(patch, cx);
         cx.spawn_in(window, async move |this, cx| {
@@ -351,29 +458,22 @@ impl SettingsView {
         .detach();
     }
 
-    /// Saves the days typed: what Enter and leaving the field do. Text that isn't a count of
-    /// days shows the field's error instead; the count already saved isn't sent again.
-    pub fn save_days(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.days.read(cx).value();
-        let Some(days) = parse_days(&text) else {
-            self.days_error = Some((NOT_DAYS.into(), text));
-            cx.notify();
+    /// Saves what `setting`'s field holds: what Enter and leaving the field do. Text it can't
+    /// take shows the field's error instead, as does the daemon's refusal; the value already
+    /// saved isn't sent again.
+    fn save(&mut self, setting: TextSetting, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.field(setting).input.read(cx).value();
+        let patch = setting.patch(&text);
+        self.field_mut(setting).error = (patch.as_ref().err()).map(|&why| (why.into(), text));
+        cx.notify();
+        let Ok(patch) = patch else {
             return;
         };
-        self.days_error = None;
-        cx.notify();
-        let saved = self.settings.as_ref().map(|s| s.pr_sync.max_age_days);
-        if saved == Some(days) {
+        if (self.settings.as_ref())
+            .is_some_and(|saved| setting.patch(&setting.shown(saved)) == Ok(patch.clone()))
+        {
             return;
         }
-        let patch = SettingsPatch {
-            appearance: None,
-            pr_sync: Some(PrSyncPatch {
-                max_age_days: Some(days),
-            }),
-            terminal: None,
-            gui: None,
-        };
         let saving = self.api.update_settings(patch, cx);
         cx.spawn_in(window, async move |this, cx| {
             let saved = saving.await;
@@ -382,56 +482,11 @@ impl SettingsView {
                     Ok(settings) => this.settings = Some(settings),
                     Err(err) => match err.downcast_ref::<ApiError>() {
                         Some(refusal) if refusal.code.as_deref() == Some("invalid_setting") => {
-                            let text = this.days.read(cx).value();
-                            this.days_error = Some((refusal.message.clone().into(), text));
+                            let field = this.field_mut(setting);
+                            let text = field.input.read(cx).value();
+                            field.error = Some((refusal.message.clone().into(), text));
                         }
-                        _ => failed("Couldn't save the PR cutoff", &err, window, cx),
-                    },
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    /// Saves the opener typed: what Enter and leaving the field do. A command that isn't an
-    /// opener shows the field's error instead; the one already saved isn't sent again.
-    pub fn save_opener(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.opener.read(cx).value();
-        if let Some(why) = opener_error(&text) {
-            self.opener_error = Some((why.into(), text));
-            cx.notify();
-            return;
-        }
-        self.opener_error = None;
-        cx.notify();
-        let saved = self
-            .settings
-            .as_ref()
-            .map(|s| s.terminal.file_opener.as_str());
-        if saved == Some(text.as_ref()) {
-            return;
-        }
-        let patch = SettingsPatch {
-            appearance: None,
-            pr_sync: None,
-            terminal: Some(TerminalPatch {
-                file_opener: Some(text.to_string()),
-            }),
-            gui: None,
-        };
-        let saving = self.api.update_settings(patch, cx);
-        cx.spawn_in(window, async move |this, cx| {
-            let saved = saving.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                match saved {
-                    Ok(settings) => this.settings = Some(settings),
-                    Err(err) => match err.downcast_ref::<ApiError>() {
-                        Some(refusal) if refusal.code.as_deref() == Some("invalid_setting") => {
-                            let text = this.opener.read(cx).value();
-                            this.opener_error = Some((refusal.message.clone().into(), text));
-                        }
-                        _ => failed("Couldn't save the file opener", &err, window, cx),
+                        _ => failed(setting.failed(), &err, window, cx),
                     },
                 }
                 cx.notify();
@@ -525,21 +580,22 @@ impl SettingsView {
             .into_any_element()
     }
 
-    /// The PR age cutoff field.
-    fn days_field(&self) -> gpui::AnyElement {
-        let error = self.days_error().cloned();
+    /// `setting`'s field: its label, input and description, then why its text wasn't saved.
+    fn text_field(&self, setting: TextSetting) -> gpui::AnyElement {
+        let TextField { input, error, .. } = self.field(setting);
+        let selector = setting.selector();
         Field::new()
-            .child(FieldLabel::new().child("Sync PRs updated in the last (days)"))
+            .child(FieldLabel::new().child(setting.label()))
             .child(
                 div()
-                    .debug_selector(|| "settings days".into())
-                    .child(Input::new(&self.days).aria_invalid(error.is_some())),
+                    .debug_selector(move || selector.into())
+                    .child(Input::new(input).aria_invalid(error.is_some())),
             )
-            .child(FieldDescription::new(DAYS_DESCRIPTION))
-            .when_some(error, |field, why| {
+            .child(FieldDescription::new(setting.description()))
+            .when_some(error.clone(), |field, (why, _)| {
                 field.child(
                     div()
-                        .debug_selector(|| "settings days error".into())
+                        .debug_selector(move || format!("{selector} error"))
                         .child(FieldError::new(why)),
                 )
             })
@@ -578,50 +634,6 @@ impl SettingsView {
             .child(field)
             .into_any_element()
     }
-
-    /// The file opener field.
-    fn opener_field(&self) -> gpui::AnyElement {
-        let error = self.opener_error().cloned();
-        Field::new()
-            .child(FieldLabel::new().child("Open file paths with"))
-            .child(
-                div()
-                    .debug_selector(|| "settings opener".into())
-                    .child(Input::new(&self.opener).aria_invalid(error.is_some())),
-            )
-            .child(FieldDescription::new(OPENER_DESCRIPTION))
-            .when_some(error, |field, why| {
-                field.child(
-                    div()
-                        .debug_selector(|| "settings opener error".into())
-                        .child(FieldError::new(why)),
-                )
-            })
-            .into_any_element()
-    }
-}
-
-/// Clears `error` once the field's `text` is no longer what was refused; whether it did.
-fn clear_if_edited(error: &mut Option<(SharedString, SharedString)>, text: &SharedString) -> bool {
-    if error.as_ref().is_some_and(|(_, refused)| refused != text) {
-        *error = None;
-        return true;
-    }
-    false
-}
-
-/// Puts `text` in `input` unless it is focused, so what is being typed stays; whether it did.
-fn show_unless_typing(
-    input: &Entity<InputState>,
-    text: String,
-    window: &mut Window,
-    cx: &mut Context<SettingsView>,
-) -> bool {
-    if input.read(cx).focus_handle(cx).is_focused(window) {
-        return false;
-    }
-    input.update(cx, |input, cx| input.set_value(text, window, cx));
-    true
 }
 
 impl Render for SettingsView {
@@ -629,7 +641,10 @@ impl Render for SettingsView {
         let s = cx.theme().semantic();
         let theme = self.theme_field(cx);
         let appearance = self.section("Appearance", [theme], cx);
-        let terminal = self.section("Terminal", [self.opener_field()], cx);
+        let opener = self.text_field(TextSetting::Opener);
+        let terminal = self.section("Terminal", [opener], cx);
+        let pause_after = self.text_field(TextSetting::PauseAfter);
+        let channels = self.section("Channels", [pause_after], cx);
         let confirm_quit = self.confirm_quit_field(cx);
         let general = self.section("General", [confirm_quit], cx);
         // Penpot `GitHub`: its heading and account (the GitHub section's), then the cutoff.
@@ -640,7 +655,7 @@ impl Render for SettingsView {
             .flex_col()
             .gap(space::S4)
             .child(self.github.clone())
-            .child(self.days_field());
+            .child(self.text_field(TextSetting::Days));
         let header = self.header(cx);
         // Penpot `Content`: Header / Sections, padded `space.6`, as the Pull requests view's.
         // The heading stays put and the sections scroll, the scrollbar 2px in from the right
@@ -688,6 +703,7 @@ impl Render for SettingsView {
                                     .child(github)
                                     .child(appearance)
                                     .child(terminal)
+                                    .child(channels)
                                     .child(general),
                             ),
                     )
@@ -701,7 +717,7 @@ mod tests {
     use std::rc::Rc;
 
     use agentdeck_client::types::{
-        AppearanceSettings, GuiSettings, PrSyncSettings, TerminalSettings,
+        AppearanceSettings, ChannelsSettings, GuiSettings, PrSyncSettings, TerminalSettings,
     };
     use agentdeck_client::ws::{self, Remote};
     use brrritscold_core_gpui::{Mode, Root};
@@ -771,50 +787,36 @@ mod tests {
             cx.read(|cx| cx.theme().preference())
         }
 
-        fn days_shown(&self, cx: &mut VisualTestContext) -> String {
-            cx.read(|cx| self.view.read(cx).days.read(cx).value().to_string())
+        /// What `setting`'s field holds.
+        fn shown(&self, setting: TextSetting, cx: &mut VisualTestContext) -> String {
+            cx.read(|cx| {
+                let field = self.view.read(cx).field(setting);
+                field.input.read(cx).value().to_string()
+            })
         }
 
-        /// Focuses the days field and types `text` over what it holds.
-        fn type_days(&self, text: &str, cx: &mut VisualTestContext) {
+        /// Focuses `setting`'s field and types `text` over what it holds.
+        fn type_text(&self, setting: TextSetting, text: &str, cx: &mut VisualTestContext) {
             cx.update(|window, cx| {
-                let days = self.view.read(cx).days.clone();
-                days.update(cx, |input, cx| {
+                let input = self.view.read(cx).field(setting).input.clone();
+                input.update(cx, |input, cx| {
                     input.focus(window, cx);
                     input.set_value(text.to_owned(), window, cx);
                 });
             });
             self.settle(cx);
+        }
+
+        /// Why `setting`'s field says its text wasn't saved, if it does.
+        fn error(&self, setting: TextSetting, cx: &mut VisualTestContext) -> Option<String> {
+            self.view.read_with(cx, |view, _| {
+                let error = view.field(setting).error.as_ref();
+                error.map(|(why, _)| why.to_string())
+            })
         }
 
         fn patches(&self) -> Vec<SettingsPatch> {
             self.api.settings_patches.lock().unwrap().clone()
-        }
-
-        fn days_error(&self, cx: &mut VisualTestContext) -> Option<String> {
-            self.view
-                .read_with(cx, |view, _| view.days_error().map(|e| e.to_string()))
-        }
-
-        fn opener_shown(&self, cx: &mut VisualTestContext) -> String {
-            cx.read(|cx| self.view.read(cx).opener.read(cx).value().to_string())
-        }
-
-        /// Focuses the opener field and types `text` over what it holds.
-        fn type_opener(&self, text: &str, cx: &mut VisualTestContext) {
-            cx.update(|window, cx| {
-                let opener = self.view.read(cx).opener.clone();
-                opener.update(cx, |input, cx| {
-                    input.focus(window, cx);
-                    input.set_value(text.to_owned(), window, cx);
-                });
-            });
-            self.settle(cx);
-        }
-
-        fn opener_error(&self, cx: &mut VisualTestContext) -> Option<String> {
-            self.view
-                .read_with(cx, |view, _| view.opener_error().map(|e| e.to_string()))
         }
     }
 
@@ -829,12 +831,10 @@ mod tests {
 
     fn opener_patch(command: &str) -> SettingsPatch {
         SettingsPatch {
-            appearance: None,
-            pr_sync: None,
             terminal: Some(TerminalPatch {
                 file_opener: Some(command.into()),
             }),
-            gui: None,
+            ..SettingsPatch::default()
         }
     }
 
@@ -886,9 +886,7 @@ mod tests {
                     appearance: Some(AppearancePatch {
                         theme: Some(ThemePreference::Light),
                     }),
-                    pr_sync: None,
-                    terminal: None,
-                    gui: None,
+                    ..SettingsPatch::default()
                 }]
             );
             assert_eq!(
@@ -945,13 +943,13 @@ mod tests {
         fn should_show_the_saved_cutoff(cx: &mut TestAppContext) {
             let (harness, cx) = Harness::open(with_days(30), cx);
 
-            assert_eq!(harness.days_shown(cx), "30");
+            assert_eq!(harness.shown(TextSetting::Days, cx), "30");
         }
 
         #[gpui::test]
         fn should_save_the_days_on_enter(cx: &mut TestAppContext) {
             let (harness, cx) = Harness::open(default_settings(), cx);
-            harness.type_days(" 14 ", cx);
+            harness.type_text(TextSetting::Days, " 14 ", cx);
 
             cx.simulate_keystrokes("enter");
             harness.settle(cx);
@@ -959,12 +957,10 @@ mod tests {
             assert_eq!(
                 harness.patches(),
                 [SettingsPatch {
-                    appearance: None,
                     pr_sync: Some(PrSyncPatch {
                         max_age_days: Some(14),
                     }),
-                    terminal: None,
-                    gui: None,
+                    ..SettingsPatch::default()
                 }]
             );
             assert_eq!(harness.api.settings_now().pr_sync.max_age_days, 14);
@@ -973,7 +969,7 @@ mod tests {
         #[gpui::test]
         fn should_save_the_days_when_the_field_loses_focus(cx: &mut TestAppContext) {
             let (harness, cx) = Harness::open(default_settings(), cx);
-            harness.type_days("0", cx);
+            harness.type_text(TextSetting::Days, "0", cx);
 
             cx.update(|window, cx| window.blur(cx));
             harness.settle(cx);
@@ -984,7 +980,7 @@ mod tests {
         #[gpui::test]
         fn should_not_save_the_cutoff_already_saved(cx: &mut TestAppContext) {
             let (harness, cx) = Harness::open(with_days(30), cx);
-            harness.type_days("30", cx);
+            harness.type_text(TextSetting::Days, "30", cx);
 
             cx.simulate_keystrokes("enter");
             harness.settle(cx);
@@ -995,27 +991,30 @@ mod tests {
         #[gpui::test]
         fn should_show_the_fields_error_and_not_save_text_that_isnt_days(cx: &mut TestAppContext) {
             let (harness, cx) = Harness::open(default_settings(), cx);
-            harness.type_days("-3", cx);
+            harness.type_text(TextSetting::Days, "-3", cx);
 
             cx.simulate_keystrokes("enter");
             harness.settle(cx);
 
             assert_eq!(harness.patches(), []);
-            assert_eq!(harness.days_error(cx).as_deref(), Some(NOT_DAYS));
+            assert_eq!(
+                harness.error(TextSetting::Days, cx).as_deref(),
+                Some(NOT_DAYS)
+            );
             assert!(cx.debug_bounds("settings days error").is_some());
         }
 
         #[gpui::test]
         fn should_clear_the_error_once_the_days_are_edited(cx: &mut TestAppContext) {
             let (harness, cx) = Harness::open(default_settings(), cx);
-            harness.type_days("soon", cx);
+            harness.type_text(TextSetting::Days, "soon", cx);
             cx.simulate_keystrokes("enter");
             harness.settle(cx);
 
             cx.simulate_input("x");
             harness.settle(cx);
 
-            assert_eq!(harness.days_error(cx), None);
+            assert_eq!(harness.error(TextSetting::Days, cx), None);
             assert!(cx.debug_bounds("settings days error").is_none());
         }
 
@@ -1026,17 +1025,17 @@ mod tests {
                 "invalid_setting",
                 "pr_sync.max_age_days must be a whole number of days, 0 or more, not 1",
             );
-            harness.type_days("1", cx);
+            harness.type_text(TextSetting::Days, "1", cx);
 
             cx.simulate_keystrokes("enter");
             harness.settle(cx);
 
             assert!(
                 harness
-                    .days_error(cx)
+                    .error(TextSetting::Days, cx)
                     .is_some_and(|e| e.starts_with("pr_sync.max_age_days ")),
                 "{:?}",
-                harness.days_error(cx)
+                harness.error(TextSetting::Days, cx)
             );
         }
 
@@ -1044,7 +1043,7 @@ mod tests {
         fn should_toast_when_the_days_cant_be_saved(cx: &mut TestAppContext) {
             let (harness, cx) = Harness::open(default_settings(), cx);
             harness.api.fail_next("connection refused");
-            harness.type_days("7", cx);
+            harness.type_text(TextSetting::Days, "7", cx);
 
             cx.simulate_keystrokes("enter");
             harness.settle(cx);
@@ -1061,7 +1060,10 @@ mod tests {
         fn should_show_the_saved_opener(cx: &mut TestAppContext) {
             let (harness, cx) = Harness::open(with_opener("code -g {path}:{line}"), cx);
 
-            assert_eq!(harness.opener_shown(cx), "code -g {path}:{line}");
+            assert_eq!(
+                harness.shown(TextSetting::Opener, cx),
+                "code -g {path}:{line}"
+            );
             assert!(cx.debug_bounds("settings opener").is_some());
         }
 
@@ -1077,7 +1079,7 @@ mod tests {
         #[gpui::test]
         fn should_save_the_opener_on_enter(cx: &mut TestAppContext) {
             let (harness, cx) = Harness::open(default_settings(), cx);
-            harness.type_opener("code -g {path}:{line}", cx);
+            harness.type_text(TextSetting::Opener, "code -g {path}:{line}", cx);
 
             cx.simulate_keystrokes("enter");
             harness.settle(cx);
@@ -1092,7 +1094,7 @@ mod tests {
         #[gpui::test]
         fn should_save_the_opener_when_the_field_loses_focus(cx: &mut TestAppContext) {
             let (harness, cx) = Harness::open(default_settings(), cx);
-            harness.type_opener("kitty nvim +{line} {path}", cx);
+            harness.type_text(TextSetting::Opener, "kitty nvim +{line} {path}", cx);
 
             cx.update(|window, cx| window.blur(cx));
             harness.settle(cx);
@@ -1106,7 +1108,7 @@ mod tests {
         #[gpui::test]
         fn should_not_save_the_opener_already_saved(cx: &mut TestAppContext) {
             let (harness, cx) = Harness::open(default_settings(), cx);
-            harness.type_opener(agentdeck_core::opener::DEFAULT, cx);
+            harness.type_text(TextSetting::Opener, agentdeck_core::opener::DEFAULT, cx);
 
             cx.simulate_keystrokes("enter");
             harness.settle(cx);
@@ -1119,28 +1121,34 @@ mod tests {
             cx: &mut TestAppContext,
         ) {
             let (harness, cx) = Harness::open(default_settings(), cx);
-            harness.type_opener("code -g", cx);
+            harness.type_text(TextSetting::Opener, "code -g", cx);
 
             cx.simulate_keystrokes("enter");
             harness.settle(cx);
 
             assert_eq!(harness.patches(), []);
-            assert_eq!(harness.opener_error(cx).as_deref(), Some(NO_PATH));
+            assert_eq!(
+                harness.error(TextSetting::Opener, cx).as_deref(),
+                Some(NO_PATH)
+            );
             assert!(cx.debug_bounds("settings opener error").is_some());
         }
 
         #[gpui::test]
         fn should_clear_the_error_once_the_opener_is_edited(cx: &mut TestAppContext) {
             let (harness, cx) = Harness::open(default_settings(), cx);
-            harness.type_opener("", cx);
+            harness.type_text(TextSetting::Opener, "", cx);
             cx.simulate_keystrokes("enter");
             harness.settle(cx);
-            assert_eq!(harness.opener_error(cx).as_deref(), Some(NO_COMMAND));
+            assert_eq!(
+                harness.error(TextSetting::Opener, cx).as_deref(),
+                Some(NO_COMMAND)
+            );
 
             cx.simulate_input("x");
             harness.settle(cx);
 
-            assert_eq!(harness.opener_error(cx), None);
+            assert_eq!(harness.error(TextSetting::Opener, cx), None);
         }
 
         #[gpui::test]
@@ -1150,13 +1158,13 @@ mod tests {
                 "invalid_setting",
                 "terminal.file_opener must name a command",
             );
-            harness.type_opener("code {path}", cx);
+            harness.type_text(TextSetting::Opener, "code {path}", cx);
 
             cx.simulate_keystrokes("enter");
             harness.settle(cx);
 
             assert_eq!(
-                harness.opener_error(cx).as_deref(),
+                harness.error(TextSetting::Opener, cx).as_deref(),
                 Some("terminal.file_opener must name a command")
             );
         }
@@ -1165,13 +1173,107 @@ mod tests {
         fn should_toast_when_the_opener_cant_be_saved(cx: &mut TestAppContext) {
             let (harness, cx) = Harness::open(default_settings(), cx);
             harness.api.fail_next("connection refused");
-            harness.type_opener("code {path}", cx);
+            harness.type_text(TextSetting::Opener, "code {path}", cx);
 
             cx.simulate_keystrokes("enter");
             harness.settle(cx);
 
             let shown = cx.update(|_, cx| notice::shown(cx));
             assert_eq!(shown.last().unwrap().title, "Couldn't save the file opener");
+        }
+    }
+
+    mod pause_after {
+        use super::*;
+
+        fn pausing_after(posts: u32) -> Settings {
+            Settings {
+                channels: ChannelsSettings { pause_after: posts },
+                ..default_settings()
+            }
+        }
+
+        fn patch(posts: u32) -> SettingsPatch {
+            SettingsPatch {
+                channels: Some(ChannelsPatch {
+                    pause_after: Some(posts),
+                }),
+                ..SettingsPatch::default()
+            }
+        }
+
+        #[gpui::test]
+        fn should_show_the_saved_count(cx: &mut TestAppContext) {
+            let (harness, cx) = Harness::open(pausing_after(50), cx);
+
+            assert_eq!(harness.shown(TextSetting::PauseAfter, cx), "50");
+            assert!(cx.debug_bounds("settings pause after").is_some());
+        }
+
+        #[gpui::test]
+        fn should_save_the_count_on_enter(cx: &mut TestAppContext) {
+            let (harness, cx) = Harness::open(pausing_after(20), cx);
+            harness.type_text(TextSetting::PauseAfter, " 100 ", cx);
+
+            cx.simulate_keystrokes("enter");
+            harness.settle(cx);
+
+            assert_eq!(harness.patches(), [patch(100)]);
+            assert_eq!(harness.api.settings_now().channels.pause_after, 100);
+        }
+
+        #[gpui::test]
+        fn should_turn_it_off_with_0_when_the_field_loses_focus(cx: &mut TestAppContext) {
+            let (harness, cx) = Harness::open(pausing_after(20), cx);
+            harness.type_text(TextSetting::PauseAfter, "0", cx);
+
+            cx.update(|window, cx| window.blur(cx));
+            harness.settle(cx);
+
+            assert_eq!(harness.patches(), [patch(0)]);
+        }
+
+        #[gpui::test]
+        fn should_not_save_the_count_already_saved(cx: &mut TestAppContext) {
+            let (harness, cx) = Harness::open(pausing_after(20), cx);
+            harness.type_text(TextSetting::PauseAfter, " 20", cx);
+
+            cx.simulate_keystrokes("enter");
+            harness.settle(cx);
+
+            assert_eq!(harness.patches(), []);
+        }
+
+        #[gpui::test]
+        fn should_show_the_fields_error_and_not_save_text_that_isnt_a_count(
+            cx: &mut TestAppContext,
+        ) {
+            let (harness, cx) = Harness::open(pausing_after(20), cx);
+            harness.type_text(TextSetting::PauseAfter, "off", cx);
+
+            cx.simulate_keystrokes("enter");
+            harness.settle(cx);
+
+            assert_eq!(harness.patches(), []);
+            let error = harness.error(TextSetting::PauseAfter, cx);
+            assert_eq!(error.as_deref(), Some(NOT_POSTS));
+            assert!(cx.debug_bounds("settings pause after error").is_some());
+        }
+
+        #[gpui::test]
+        fn should_toast_when_the_count_cant_be_saved(cx: &mut TestAppContext) {
+            let (harness, cx) = Harness::open(pausing_after(20), cx);
+            harness.api.fail_next("connection refused");
+            harness.type_text(TextSetting::PauseAfter, "7", cx);
+
+            cx.simulate_keystrokes("enter");
+            harness.settle(cx);
+
+            let shown = cx.update(|_, cx| notice::shown(cx));
+            assert_eq!(
+                shown.last().unwrap().title,
+                "Couldn't save the channel pause"
+            );
         }
     }
 
@@ -1291,6 +1393,7 @@ mod tests {
                 gui: GuiSettings {
                     confirm_quit: false,
                 },
+                channels: ChannelsSettings { pause_after: 50 },
                 overridden_by_env: Vec::new(),
             });
 
@@ -1309,8 +1412,9 @@ mod tests {
                 harness.preference(cx),
                 brrritscold_core_gpui::ThemePreference::Dark
             );
-            assert_eq!(harness.days_shown(cx), "7");
-            assert_eq!(harness.opener_shown(cx), "code {path}");
+            assert_eq!(harness.shown(TextSetting::Days, cx), "7");
+            assert_eq!(harness.shown(TextSetting::Opener, cx), "code {path}");
+            assert_eq!(harness.shown(TextSetting::PauseAfter, cx), "50");
         }
 
         #[gpui::test]
@@ -1333,7 +1437,7 @@ mod tests {
             release.send(()).unwrap();
             harness.settle(cx);
 
-            assert_eq!(harness.days_shown(cx), "14");
+            assert_eq!(harness.shown(TextSetting::Days, cx), "14");
         }
 
         #[gpui::test]
@@ -1359,7 +1463,7 @@ mod tests {
         use super::*;
 
         #[gpui::test]
-        fn should_lay_the_three_sections_out_480px_wide_and_32px_apart(cx: &mut TestAppContext) {
+        fn should_lay_the_sections_out_480px_wide_and_32px_apart(cx: &mut TestAppContext) {
             let (_harness, cx) = Harness::open(default_settings(), cx);
 
             let appearance = cx
@@ -1369,7 +1473,12 @@ mod tests {
             let terminal = cx
                 .debug_bounds("settings section Terminal")
                 .expect("Terminal");
+            let channels = cx
+                .debug_bounds("settings section Channels")
+                .expect("Channels");
 
+            assert_eq!(channels.size.width, SECTION_WIDTH);
+            assert_eq!(channels.top() - terminal.bottom(), space::S8);
             assert_eq!(appearance.size.width, SECTION_WIDTH);
             assert_eq!(github.size.width, SECTION_WIDTH);
             assert_eq!(terminal.size.width, SECTION_WIDTH);

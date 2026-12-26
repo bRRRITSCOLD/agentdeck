@@ -32,6 +32,7 @@ use super::places::Node;
 use super::posts::{self, Posts, Took};
 use super::view::{HUB_MENU, toast_failure};
 use crate::api::Api;
+use crate::overview::agent_posts_in_a_row;
 use crate::rereads::Rereads;
 use crate::scrollbar;
 use crate::state_dot;
@@ -219,15 +220,10 @@ impl ChannelPanel {
         )
     }
 
-    /// How many agent posts in a row paused it: those since, which it holds, count on.
-    fn paused_after(&self) -> u32 {
-        self.channel.agent_posts.saturating_sub(self.channel.held)
-    }
-
     /// Penpot `Paused`: why it is, how many posts wait, and Resume.
     fn paused(&self, cx: &mut Context<Self>) -> Div {
         let s = cx.theme().semantic();
-        let why = format!("Paused after {} agent posts in a row", self.paused_after());
+        let why = format!("Paused after {}", agent_posts_in_a_row(&self.channel));
         div()
             .debug_selector(|| "channel paused".into())
             .flex_none()

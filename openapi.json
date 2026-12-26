@@ -162,7 +162,7 @@
             "type": "string"
           },
           "paused": {
-            "description": "Whether it paused itself after 20 of them (spec §14): it holds the agents' posts until the user resumes it or posts.",
+            "description": "Whether it paused itself after as many of them as `channels.pause_after` says (spec §14): it holds the agents' posts until the user resumes it or posts.",
             "type": "boolean"
           },
           "workspace_id": {
@@ -240,6 +240,34 @@
           "listener"
         ],
         "type": "string"
+      },
+      "ChannelsPatch": {
+        "description": "`[channels]` in a [`SettingsPatch`]: its schema only, since `config::validate` reads the JSON itself.",
+        "properties": {
+          "pause_after": {
+            "description": "A new `channels.pause_after`.",
+            "format": "uint32",
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "ChannelsSettings": {
+        "description": "`[channels]`: how channels behave (spec §14).",
+        "properties": {
+          "pause_after": {
+            "description": "`channels.pause_after`: how many agent posts in a row, with none from the user, pause a channel; `0` for never.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "pause_after"
+        ],
+        "type": "object"
       },
       "ChecksState": {
         "enum": [
@@ -1602,6 +1630,17 @@
             ],
             "description": "`[appearance]`."
           },
+          "channels": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ChannelsSettings"
+              }
+            ],
+            "default": {
+              "pause_after": 20
+            },
+            "description": "`[channels]`. Its default stands in when a daemon from before it answers."
+          },
           "gui": {
             "allOf": [
               {
@@ -1653,6 +1692,15 @@
               }
             ],
             "description": "`[appearance]` keys to change.",
+            "nullable": true
+          },
+          "channels": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ChannelsPatch"
+              }
+            ],
+            "description": "`[channels]` keys to change.",
             "nullable": true
           },
           "gui": {
@@ -2260,7 +2308,7 @@
         "summary": "A channel's newest messages, oldest first: `limit` of them (50 when absent, 200 at most),"
       },
       "post": {
-        "description": "before this answers, then typed into each other member's pane once its agent is idle or done. The 20th agent post in a row pauses the channel, which holds the agents' posts after it; the user's resumes it. Refusals: 400 `invalid_message` (blank, or over 16 KiB) and `unknown_pane`; 409 `not_member`, `listen_only`, `no_agent` (a shell that hosts no agent now) and `archived` (the channel's Workspace is).",
+        "description": "before this answers, then typed into each other member's pane once its agent is idle or done. As many agent posts in a row as the setting `channels.pause_after` says pause the channel, which holds the agents' posts after them; the user's resumes it. Refusals: 400 `invalid_message` (blank, or over 16 KiB) and `unknown_pane`; 409 `not_member`, `listen_only`, `no_agent` (a shell that hosts no agent now) and `archived` (the channel's Workspace is).",
         "operationId": "channel_post",
         "parameters": [
           {

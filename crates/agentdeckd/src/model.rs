@@ -574,8 +574,8 @@ pub struct Channel {
     pub members: Vec<ChannelMember>,
     /// How many agent posts it had in a row since the user last posted or resumed it.
     pub agent_posts: u32,
-    /// Whether it paused itself after 20 of them (spec §14): it holds the agents' posts until the
-    /// user resumes it or posts.
+    /// Whether it paused itself after as many of them as `channels.pause_after` says (spec §14):
+    /// it holds the agents' posts until the user resumes it or posts.
     pub paused: bool,
     /// How many posts it holds.
     pub held: u32,
@@ -777,6 +777,9 @@ pub struct Settings {
     pub terminal: TerminalSettings,
     /// `[gui]`.
     pub gui: GuiSettings,
+    /// `[channels]`. Its default stands in when a daemon from before it answers.
+    #[serde(default)]
+    pub channels: ChannelsSettings,
     /// The dotted keys (`pr_sync.max_age_days`) whose value comes from an environment
     /// variable, not `config.toml`. A PATCH of one is written to the file, but the variable
     /// still wins until the daemon runs without it.
@@ -815,6 +818,20 @@ pub struct GuiSettings {
     pub confirm_quit: bool,
 }
 
+/// `[channels]`: how channels behave (spec §14).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ChannelsSettings {
+    /// `channels.pause_after`: how many agent posts in a row, with none from the user, pause a
+    /// channel; `0` for never.
+    pub pause_after: u32,
+}
+
+impl Default for ChannelsSettings {
+    fn default() -> Self {
+        ChannelsSettings { pause_after: 20 }
+    }
+}
+
 /// `appearance.theme`.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -846,6 +863,9 @@ pub struct SettingsPatch {
     /// `[gui]` keys to change.
     #[schemars(with = "Option<GuiPatch>")]
     pub gui: Option<serde_json::Value>,
+    /// `[channels]` keys to change.
+    #[schemars(with = "Option<ChannelsPatch>")]
+    pub channels: Option<serde_json::Value>,
     /// Sections no setting is in, so the PATCH can name them in its error.
     #[serde(flatten)]
     #[schemars(skip)]
@@ -886,4 +906,13 @@ pub struct TerminalPatch {
 pub struct GuiPatch {
     /// A new `gui.confirm_quit`.
     pub confirm_quit: Option<bool>,
+}
+
+/// `[channels]` in a [`SettingsPatch`]: its schema only, since `config::validate` reads the JSON
+/// itself.
+#[derive(JsonSchema)]
+#[expect(dead_code, reason = "a schema, never built")]
+pub struct ChannelsPatch {
+    /// A new `channels.pause_after`.
+    pub pause_after: Option<u32>,
 }

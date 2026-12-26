@@ -64,7 +64,8 @@ const READ_LIKE_A_TUI: &str = r#"
 while dd bs=65536 count=1 of="$log/read" 2>/dev/null && [ -s "$log/read" ]; do
   if [ "$(od -An -tx1 "$log/read" | tr -d ' \n')" = 0d ]; then
     [ "$(cat "$log/prompt")" = /exit ] && break
-    { cat "$log/prompt"; echo; } >> "$log/stdin"
+    echo >> "$log/prompt"
+    cat "$log/prompt" >> "$log/stdin"
     : > "$log/prompt"
   else
     sed 's/\x1b\[20[01]~//g' "$log/read" >> "$log/prompt"

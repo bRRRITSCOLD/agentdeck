@@ -91,8 +91,9 @@ printf '\033[?2004h\033]0;codex\007'
 /// The end of both stubs: reads what is typed as Claude Code's and Codex's TUIs do. Each stub
 /// turns raw mode and bracketed paste on before its idle title, so nothing reaches it
 /// earlier, cooked. A read that is a lone CR is Enter: it submits the prompt, appending it and
-/// a newline to `stdin`. Any other read, CRs included, is a paste: it goes into the prompt,
-/// less the paste's brackets, and submits nothing, so text typed with its Enter in one write
+/// a newline to `stdin` in one write, so a test never reads half of it. Any other read, CRs
+/// included, is a paste: it goes into the prompt, less the paste's brackets, and submits
+/// nothing, so text typed with its Enter in one write
 /// is never submitted (issue #184). A submitted `/exit` ends it as it ends Claude Code and
 /// Codex, handing the terminal back cooked, so a shell it was started from carries on (#183).
 /// Its twin is in `agentdeck/tests/integration/support`.
@@ -101,7 +102,8 @@ const READ_LIKE_A_TUI: &str = r#"
 while dd bs=65536 count=1 of="$log/read" 2>/dev/null && [ -s "$log/read" ]; do
   if [ "$(od -An -tx1 "$log/read" | tr -d ' \n')" = 0d ]; then
     [ "$(cat "$log/prompt")" = /exit ] && break
-    { cat "$log/prompt"; echo; } >> "$log/stdin"
+    echo >> "$log/prompt"
+    cat "$log/prompt" >> "$log/stdin"
     : > "$log/prompt"
   else
     sed 's/\x1b\[20[01]~//g' "$log/read" >> "$log/prompt"

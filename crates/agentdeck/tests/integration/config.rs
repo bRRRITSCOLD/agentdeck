@@ -17,7 +17,7 @@ mod config_ls {
 
         assert_eq!(
             stdout,
-            "appearance.theme      system\ngui.confirm_quit      true\npr_sync.max_age_days  90\nterminal.file_opener  xdg-open {path}\n"
+            "appearance.theme      system\nchannels.pause_after  20\ngui.confirm_quit      true\npr_sync.max_age_days  90\nterminal.file_opener  xdg-open {path}\n"
         );
     }
 
@@ -81,6 +81,16 @@ mod config_set {
         assert_eq!(stdout, "pr_sync.max_age_days  30\n");
         assert_eq!(config_toml(&env), "[pr_sync]\nmax_age_days = 30\n");
         assert_eq!(env.json(&["pr", "status"])["max_age_days"], 30);
+    }
+
+    #[test]
+    fn should_turn_the_channels_pause_off() {
+        let env = TestEnv::new();
+
+        let stdout = env.ok(&["config", "set", "channels.pause_after", "0"]);
+
+        assert_eq!(stdout, "channels.pause_after  0\n");
+        assert_eq!(config_toml(&env), "[channels]\npause_after = 0\n");
     }
 
     #[test]

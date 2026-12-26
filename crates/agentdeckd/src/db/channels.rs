@@ -20,9 +20,6 @@ const WAITING: &str = "channel_members cm JOIN channels c ON c.id = cm.channel_i
      JOIN messages m ON m.channel_id = cm.channel_id AND m.id > cm.delivered
        AND m.pane_id IS NOT cm.pane_id AND (c.paused_after IS NULL OR m.id <= c.paused_after)";
 
-/// How many agent posts in a row pause a channel.
-const PAUSE_AFTER: u32 = 20;
-
 /// The most one message typed into a pane holds: this many posts, and this many bytes unless
 /// its first post alone is longer.
 const BATCH_POSTS: usize = 20;
@@ -250,13 +247,15 @@ fn check_not_archived(conn: &Connection, channel: &Channel) -> Result<(), DbErro
 }
 
 /// Stores a post to channel `id`, by the agent in `pane`, or by the user without one, and
-/// whether the channel holds it. The 20th agent post in a row pauses the channel after it;
-/// one from the user starts the count again and resumes it.
+/// whether the channel holds it. The agent post that brings the count in a row to `pause_after`
+/// or more pauses the channel after it, unless that is 0; one from the user starts the count
+/// again and resumes it.
 pub fn post(
     conn: &mut Connection,
     id: ChannelId,
     pane: Option<PaneId>,
     body: &str,
+    pause_after: u32,
 ) -> Result<PostedMessage, DbError> {
     let tx = conn.transaction()?;
     let channel = get(&tx, id)?;
@@ -267,9 +266,9 @@ pub fn post(
     } else {
         tx.execute(
             "UPDATE channels SET agent_posts = agent_posts + 1,
-               paused_after = COALESCE(paused_after, IIF(agent_posts + 1 >= ?2, ?3, NULL))
+               paused_after = COALESCE(paused_after, IIF(?2 > 0 AND agent_posts + 1 >= ?2, ?3, NULL))
              WHERE id = ?1",
-            params![id.to_string(), PAUSE_AFTER, message.id],
+            params![id.to_string(), pause_after, message.id],
         )?;
     }
     tx.commit()?;
