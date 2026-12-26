@@ -978,8 +978,8 @@ dependencies = [
 
 [[package]]
 name = "brrritscold-core-gpui"
-version = "0.2.3"
-source = "git+https://github.com/bRRRITSCOLD/rust-packages?tag=v0.2.3#25ba8b38c43f5249f09a6e61367561a13f40031b"
+version = "0.3.0"
+source = "git+https://github.com/bRRRITSCOLD/rust-packages?tag=v0.3.0#56bc319001ff181c6fe3049f926dee529fecd619"
 dependencies = [
  "brrritscold-core-gpui-tokens",
  "gpui-base",
@@ -990,8 +990,8 @@ dependencies = [
 
 [[package]]
 name = "brrritscold-core-gpui-tokens"
-version = "0.2.3"
-source = "git+https://github.com/bRRRITSCOLD/rust-packages?tag=v0.2.3#25ba8b38c43f5249f09a6e61367561a13f40031b"
+version = "0.3.0"
+source = "git+https://github.com/bRRRITSCOLD/rust-packages?tag=v0.3.0#56bc319001ff181c6fe3049f926dee529fecd619"
 dependencies = [
  "gpui-pre",
 ]
