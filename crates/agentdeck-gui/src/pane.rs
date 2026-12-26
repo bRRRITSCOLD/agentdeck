@@ -34,10 +34,10 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
-    Subscription, Window, div,
+    Subscription, Window, div, px,
 };
 
-use crate::canvas::card_agent;
+use crate::canvas::{agent_label, card_agent};
 use crate::connection::{Connection, DaemonEvent};
 use crate::new_agent::agent_name;
 use crate::pane_header::PaneHeader;
@@ -198,21 +198,34 @@ pub fn header_actions(pane: &Pane) -> Vec<(&'static str, PaneRequest)> {
     ]
 }
 
-/// The menu items before the separator and Close pane: the splits, Rename agent for a pane
-/// with an agent, exited or not, and Copy pane id.
-pub fn menu_items(pane: &Pane) -> Vec<(&'static str, IconName, PaneRequest)> {
-    let mut items = vec![
-        (
-            "Split right",
-            IconName::Columns2,
-            PaneRequest::Split(SplitDirection::Horizontal),
-        ),
-        (
-            "Split down",
-            IconName::Rows2,
-            PaneRequest::Split(SplitDirection::Vertical),
-        ),
-    ];
+/// Where a pane shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Setting {
+    /// On the Panes side, in its tab's split tree.
+    #[default]
+    Tab,
+    /// In the Canvas's Focus (spec §15), beside no pane it could split from.
+    Focus,
+}
+
+/// The menu items before the separator and Close pane: the splits, in a tab only, Rename agent
+/// for a pane with an agent, exited or not, and Copy pane id.
+pub fn menu_items(pane: &Pane, setting: Setting) -> Vec<(&'static str, IconName, PaneRequest)> {
+    let mut items = match setting {
+        Setting::Tab => vec![
+            (
+                "Split right",
+                IconName::Columns2,
+                PaneRequest::Split(SplitDirection::Horizontal),
+            ),
+            (
+                "Split down",
+                IconName::Rows2,
+                PaneRequest::Split(SplitDirection::Vertical),
+            ),
+        ],
+        Setting::Focus => Vec::new(),
+    };
     if card_agent(pane).is_some() {
         items.push(("Rename agent", IconName::Pencil, PaneRequest::Rename));
     }
@@ -223,6 +236,8 @@ pub fn menu_items(pane: &Pane) -> Vec<(&'static str, IconName, PaneRequest)> {
 /// A pane: header, rule, terminal.
 pub struct PaneView {
     pane: Pane,
+    /// Where it shows.
+    setting: Setting,
     /// The title the terminal reported last.
     live_title: Option<SharedString>,
     /// The title shown when the shell's hosted agent left: the agent's, so it no longer shows,
@@ -257,6 +272,7 @@ impl PaneView {
         let states = cx.subscribe(connection, |this, _, event, cx| this.on_event(event, cx));
         PaneView {
             pane,
+            setting: Setting::default(),
             live_title: None,
             left_title: None,
             closing: false,
@@ -295,7 +311,24 @@ impl PaneView {
         }
     }
 
-    /// The title its header shows.
+    /// Shows it as `setting` has it.
+    pub fn set_setting(&mut self, setting: Setting, cx: &mut Context<Self>) {
+        if self.setting != setting {
+            self.setting = setting;
+            cx.notify();
+        }
+    }
+
+    /// What its header calls it: in Focus its agent's name, as its card does, else its title.
+    fn heading(&self) -> SharedString {
+        let named = (self.setting == Setting::Focus).then(|| card_agent(&self.pane));
+        match named.flatten() {
+            Some(agent) => agent_label(&self.pane, agent),
+            None => self.title(),
+        }
+    }
+
+    /// The title it has.
     pub fn title(&self) -> SharedString {
         shown_title(
             self.live_title.as_deref(),
@@ -428,7 +461,7 @@ impl PaneView {
                     .icon(IconName::Ellipsis),
             )
             .content(
-                (menu_items(&self.pane).into_iter())
+                (menu_items(&self.pane, self.setting).into_iter())
                     .fold(
                         DropdownMenuContent::new(),
                         |content, (label, icon, request)| content.item(item(label, icon, request)),
@@ -487,7 +520,7 @@ impl PaneView {
     /// Its header: its title, state, "in shell" while it hosts an agent, its actions and its
     /// menu.
     pub fn header(&self, cx: &mut Context<Self>) -> PaneHeader {
-        PaneHeader::new(self.title())
+        PaneHeader::new(self.heading())
             .state(self.pane.state, self.pane.exit_code)
             .in_shell(in_shell(&self.pane))
             .actions(self.actions(cx))
@@ -498,8 +531,13 @@ impl PaneView {
 impl Render for PaneView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = cx.theme().semantic();
-        let header = self.header(cx);
         let strip = self.hosted_strip(cx);
+        // Penpot "Canvas — focused node": `radius-lg`, ringed `destructive` while blocked.
+        let (radius, blocked) = match self.setting {
+            Setting::Tab => (s.radius_md, false),
+            Setting::Focus => (s.radius_lg, self.pane.state == AgentState::Blocked),
+        };
+        let header = self.header(cx).radius(radius);
         // Penpot "Pane A": `background`, a `border` stroke inside, `radius-md`, clipped;
         // Header / HeaderRule / Terminal, with the hosted agent exited strip and its own rule
         // between the header's rule and the terminal while it shows.
@@ -512,9 +550,10 @@ impl Render for PaneView {
             .overflow_hidden()
             // Being closed: dimmed as a disabled control is (`opacity-50`).
             .when(self.closing, |pane| pane.opacity(opacity::O50))
-            .rounded(s.radius_md)
+            .relative()
+            .rounded(radius)
             .border_1()
-            .border_color(s.border)
+            .border_color(if blocked { s.destructive } else { s.border })
             .bg(s.background)
             .child(header)
             .child(Separator::new())
@@ -528,6 +567,18 @@ impl Render for PaneView {
                     .min_h_0()
                     .child(terminal::cached(self.terminal.clone())),
             )
+            // The ring's other pixel, over the terminal, so blocking never resizes it.
+            .when(blocked, |pane| {
+                pane.child(
+                    div()
+                        .debug_selector(|| "blocked ring".into())
+                        .absolute()
+                        .inset_0()
+                        .rounded(radius - px(1.))
+                        .border_1()
+                        .border_color(s.destructive),
+                )
+            })
     }
 }
 
@@ -577,7 +628,7 @@ mod tests {
         use super::*;
 
         fn labels(pane: &Pane) -> Vec<&'static str> {
-            (menu_items(pane).into_iter())
+            (menu_items(pane, Setting::Tab).into_iter())
                 .map(|(label, ..)| label)
                 .collect()
         }
@@ -590,7 +641,15 @@ mod tests {
                 labels(&shell),
                 ["Split right", "Split down", "Copy pane id"]
             );
-            assert_eq!(menu_items(&shell)[2].2, PaneRequest::CopyId);
+            assert_eq!(menu_items(&shell, Setting::Tab)[2].2, PaneRequest::CopyId);
+        }
+
+        #[test]
+        fn should_offer_no_split_in_focus() {
+            let items = menu_items(&agent_pane(Agent::Claude), Setting::Focus);
+
+            let labels: Vec<_> = items.into_iter().map(|(label, ..)| label).collect();
+            assert_eq!(labels, ["Rename agent", "Copy pane id"]);
         }
 
         #[test]

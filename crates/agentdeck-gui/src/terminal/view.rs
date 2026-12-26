@@ -279,11 +279,12 @@ impl TerminalView {
     }
 
     /// Records where the grid sits, and resizes the pane to the grid that fits once live.
-    fn set_layout(&mut self, layout: Layout, cx: &mut Context<Self>) {
+    fn set_layout(&mut self, layout: Layout, window: &mut Window, cx: &mut Context<Self>) {
         let regrid = self.layout.map(|old| old.grid) != Some(layout.grid);
         self.layout = Some(layout);
         if regrid && self.fit() {
-            cx.notify();
+            // GPUI drops a notify made while it draws, which it is doing now.
+            cx.defer_in(window, |_, _, cx| cx.notify());
         }
     }
 
@@ -825,8 +826,8 @@ impl Render for TerminalView {
         let this = cx.entity().downgrade();
         let on_layout = {
             let this = this.clone();
-            move |layout, _: &mut Window, cx: &mut App| {
-                let _ = this.update(cx, |this, cx| this.set_layout(layout, cx));
+            move |layout, window: &mut Window, cx: &mut App| {
+                let _ = this.update(cx, |this, cx| this.set_layout(layout, window, cx));
             }
         };
         // Registered each frame while focused: input methods and dead keys commit through it.
@@ -1541,6 +1542,17 @@ mod tests {
             harness.draw(cx);
 
             assert!(renders(&harness, cx) > before);
+        }
+
+        #[gpui::test]
+        fn should_render_what_a_resize_rewrapped_unasked(cx: &mut TestAppContext) {
+            let (harness, before, cx) = settled(cx);
+
+            cx.simulate_resize(size(px(640.), px(320.)));
+            cx.run_until_parked();
+
+            // Once to learn the size, and once more with the lines wrapped to it.
+            assert_eq!(renders(&harness, cx), before + 2);
         }
 
         #[gpui::test]

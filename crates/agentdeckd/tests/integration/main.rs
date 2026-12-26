@@ -7,6 +7,7 @@ mod agents;
 mod auth;
 mod canvas;
 mod channels;
+mod channels_client;
 mod daemon;
 mod folders;
 mod github_auth;

@@ -5,13 +5,14 @@
 use std::future::Future;
 use std::time::Duration;
 
+use agentdeck_client::channels;
 use agentdeck_client::daemon::Daemon;
 use agentdeck_client::panes::{self, pane_if_any};
 use agentdeck_client::types::{
     Canvas, CanvasNode, Channel, ChannelPatch, DeviceSignIn, GithubAuthInfo, GithubClientIdBody,
-    GithubRepositoryList, GithubTokenBody, InputWhen, MemberRole, NewChannel, NewMember, Pane,
-    PaneInput, PanePatch, PaneRun, PrClose, PrCloseResult, Repository, Settings, SettingsPatch,
-    Tab,
+    GithubRepositoryList, GithubTokenBody, InputWhen, MemberRole, Message, NewChannel, NewMember,
+    Pane, PaneInput, PanePatch, PaneRun, PrClose, PrCloseResult, Repository, Settings,
+    SettingsPatch, Tab,
 };
 pub use agentdeck_client::workspaces::Change;
 use agentdeck_client::{ApiError, Client};
@@ -129,6 +130,25 @@ pub trait Api: Send + Sync {
         cx: &App,
     ) -> Task<anyhow::Result<()>>;
 
+    /// Takes the agent of `pane` out of `channel`.
+    fn leave_channel(&self, channel: ChannelId, pane: PaneId, cx: &App)
+    -> Task<anyhow::Result<()>>;
+
+    /// The newest [`POSTS_PAGE`] posts of `channel`, or those just before the post `before`;
+    /// oldest first. Fewer means there are no older ones.
+    fn posts(
+        &self,
+        channel: ChannelId,
+        before: Option<i64>,
+        cx: &App,
+    ) -> Task<anyhow::Result<Vec<Message>>>;
+
+    /// Posts `text` to `channel` as the user, which resumes a paused one.
+    fn post(&self, channel: ChannelId, text: String, cx: &App) -> Task<anyhow::Result<()>>;
+
+    /// Submits `text` to the agent in `pane` once it is idle.
+    fn send_to_agent(&self, pane: PaneId, text: String, cx: &App) -> Task<anyhow::Result<()>>;
+
     /// Resumes `channel`, which sends the posts it holds; one that isn't paused stays as it is.
     fn resume_channel(&self, channel: ChannelId, cx: &App) -> Task<anyhow::Result<()>>;
 
@@ -233,6 +253,9 @@ pub trait Api: Send + Sync {
 }
 
 pub use agentdeck_client::panes::PaneAt;
+
+/// How many posts [`Api::posts`] reads at a time (spec §15).
+pub const POSTS_PAGE: usize = 50;
 
 /// A split of one pane, for [`Api::split_pane`].
 #[derive(Debug, Clone, PartialEq)]
@@ -476,6 +499,44 @@ impl Api for Daemon {
                 .await
                 .map_err(ApiError::from)?;
             Ok(())
+        })
+    }
+
+    fn leave_channel(
+        &self,
+        channel: ChannelId,
+        pane: PaneId,
+        cx: &App,
+    ) -> Task<anyhow::Result<()>> {
+        let client = self.client.clone();
+        runtime::spawn(cx, async move {
+            Ok(channels::leave(&client, channel, pane).await?)
+        })
+    }
+
+    fn posts(
+        &self,
+        channel: ChannelId,
+        before: Option<i64>,
+        cx: &App,
+    ) -> Task<anyhow::Result<Vec<Message>>> {
+        let client = self.client.clone();
+        let read =
+            async move { Ok(channels::posts(&client, channel, before, POSTS_PAGE as u32).await?) };
+        runtime::spawn(cx, within(READ_LIMIT, read))
+    }
+
+    fn post(&self, channel: ChannelId, text: String, cx: &App) -> Task<anyhow::Result<()>> {
+        let client = self.client.clone();
+        runtime::spawn(cx, async move {
+            Ok(channels::post(&client, channel, text).await?)
+        })
+    }
+
+    fn send_to_agent(&self, pane: PaneId, text: String, cx: &App) -> Task<anyhow::Result<()>> {
+        let client = self.client.clone();
+        runtime::spawn(cx, async move {
+            Ok(channels::send_to_agent(&client, pane, text).await?)
         })
     }
 
@@ -852,8 +913,18 @@ pub(crate) mod fake {
         pub deleted_channels: Mutex<Vec<ChannelId>>,
         /// The channels joined: each one, the pane and its role, in order.
         pub joined_channels: Mutex<Vec<(ChannelId, PaneId, ChannelRole)>>,
+        /// The channels left: each one and the pane, in order.
+        pub left_channels: Mutex<Vec<(ChannelId, PaneId)>>,
         /// The channels resumed, in order.
         pub resumed_channels: Mutex<Vec<ChannelId>>,
+        /// Every channel's posts, oldest first.
+        posts: Mutex<HashMap<ChannelId, Vec<Message>>>,
+        /// The pages of posts read, in order: the channel, and the post they are before.
+        pub posts_read: Mutex<Vec<(ChannelId, Option<i64>)>>,
+        /// The user's posts, in order.
+        pub posted: Mutex<Vec<(ChannelId, String)>>,
+        /// What was sent to agents, in order.
+        pub sent: Mutex<Vec<(PaneId, String)>>,
         /// The panes closed, in order.
         pub closed: Mutex<Vec<PaneId>>,
         /// The respawns asked for: the pane and what it runs, in order.
@@ -983,6 +1054,20 @@ pub(crate) mod fake {
                 code: Some(code.to_owned()),
             };
             *self.failure.lock().unwrap() = Some(refusal.into());
+        }
+
+        /// Posts `text` in `channel` as `author`, an agent whose pane is gone.
+        pub fn add_post(&self, channel: ChannelId, author: &str, text: &str) {
+            let mut posts = self.posts.lock().unwrap();
+            let id = 1 + posts.values().map(Vec::len).sum::<usize>() as i64;
+            posts.entry(channel).or_default().push(Message {
+                author: author.to_owned(),
+                channel_id: channel,
+                created_at: "2026-11-12T00:00:00Z".into(),
+                id,
+                pane: None,
+                text: text.to_owned(),
+            });
         }
 
         /// The layout of `workspace`'s tab `tab`.
@@ -1566,6 +1651,55 @@ pub(crate) mod fake {
                 held.members.retain(|member| member.pane != pane);
                 held.members.push(member);
             })
+        }
+
+        fn leave_channel(
+            &self,
+            channel: ChannelId,
+            pane: PaneId,
+            _cx: &App,
+        ) -> Task<anyhow::Result<()>> {
+            self.change_channel(channel, &self.left_channels, (channel, pane), |held| {
+                held.members.retain(|member| member.pane != pane);
+            })
+        }
+
+        fn posts(
+            &self,
+            channel: ChannelId,
+            before: Option<i64>,
+            _cx: &App,
+        ) -> Task<anyhow::Result<Vec<Message>>> {
+            if let Some(err) = self.read_failure.lock().unwrap().take() {
+                return Task::ready(Err(err));
+            }
+            self.posts_read.lock().unwrap().push((channel, before));
+            let posts = self.posts.lock().unwrap();
+            let posts = posts.get(&channel).map(Vec::as_slice).unwrap_or_default();
+            let end = before.map_or(posts.len(), |id| {
+                posts.iter().take_while(|post| post.id < id).count()
+            });
+            let start = end.saturating_sub(POSTS_PAGE);
+            Task::ready(Ok(posts[start..end].to_vec()))
+        }
+
+        fn post(&self, channel: ChannelId, text: String, _cx: &App) -> Task<anyhow::Result<()>> {
+            if let Some(err) = self.failure() {
+                return Task::ready(Err(err));
+            }
+            self.add_post(channel, "user", &text);
+            // The user's post resumes it (spec §14).
+            self.change_channel(channel, &self.posted, (channel, text), |held| {
+                (held.paused, held.held, held.agent_posts) = (false, 0, 0);
+            })
+        }
+
+        fn send_to_agent(&self, pane: PaneId, text: String, _cx: &App) -> Task<anyhow::Result<()>> {
+            if let Some(err) = self.failure() {
+                return Task::ready(Err(err));
+            }
+            self.sent.lock().unwrap().push((pane, text));
+            Task::ready(Ok(()))
         }
 
         fn resume_channel(&self, channel: ChannelId, _cx: &App) -> Task<anyhow::Result<()>> {

@@ -13,6 +13,10 @@
 //! Dragging from a card's port draws an edge: dropped on a hub, the agent joins that channel;
 //! dropped on empty canvas, New channel opens there (Penpot "Connect interaction").
 //!
+//! With one node selected it has a detail panel ([`CanvasView::panel`]), an agent's or a
+//! channel's, which the Workspace's view draws beside it. One to three agents selected can be
+//! focused: the Workspace's view then shows their live terminals in the canvas's place.
+//!
 //! A canvas where nothing changes draws nothing: nothing on it is animated, and it sleeps until
 //! a card's time next says something else.
 
@@ -35,16 +39,22 @@ use gpui::{
     Div, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
     ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement as _, PinchEvent, Pixels, Point, Render, ScrollEvent, SharedString, Styled as _,
-    Subscription, Task, Window, anchored, canvas, deferred, div, fill, point, px, relative, size,
+    Subscription, Task, Window, anchored, canvas, deferred, div, point, px, relative,
 };
 
+use super::agent_panel::AgentPanel;
 use super::camera::Camera;
 use super::card::{self, AgentCard, Card, Frame};
+use super::channel_panel::ChannelPanel;
 use super::edge::{Edge, PORT, Port, Stroke};
+use super::grid;
 use super::hub::{self, HubPill, Ring, join_hint, paused_note};
 use super::menu::{Closed, ContextMenu, Item, dropdown};
+use super::message_box::MessageBox;
 use super::new_channel::{self, First, NewChannelForm};
+use super::panel::{ChannelChip, Listed, PanelEvent};
 use super::places::{Node, Place, Rect, around};
+use super::selection::Selection;
 use crate::api::Api;
 use crate::connection::{Connection, DaemonEvent};
 use crate::gui_state;
@@ -62,19 +72,22 @@ const LINE: Pixels = px(40.);
 /// How long the canvas stays put before where it was left is written.
 const SAVE_AFTER: Duration = Duration::from_millis(400);
 
-/// How wide a grid dot is. Raw in Penpot too, as its 24px step is.
-const DOT: f32 = 2.;
+/// The most agents Focus shows at once (spec §15).
+const FOCUS_MAX: usize = 3;
 
-/// What a card's `…` and its context menu hold (spec §15).
-const CARD_MENU: [Item<CardAction>; 4] = [
-    Item::new("Show in Panes", CardAction::Show),
-    Item::new("Rename agent", CardAction::Rename),
-    Item::new("Copy pane id", CardAction::CopyId),
-    Item::destructive("Close pane", CardAction::Close),
-];
+/// What a card's `…` and its context menu hold (spec §15); Focus only while it `can_focus`.
+fn card_menu(can_focus: bool) -> [Item<CardItem>; 5] {
+    [
+        Item::new("Focus", CardItem::Focus).disabled(!can_focus),
+        Item::new("Show in Panes", CardItem::Ask(CardAction::Show)),
+        Item::new("Rename agent", CardItem::Ask(CardAction::Rename)),
+        Item::new("Copy pane id", CardItem::Ask(CardAction::CopyId)),
+        Item::destructive("Close pane", CardItem::Ask(CardAction::Close)),
+    ]
+}
 
-/// What a hub's context menu holds (spec §15).
-const HUB_MENU: [Item<ChannelAction>; 2] = [
+/// What a hub's context menu and its panel's hold (spec §15).
+pub const HUB_MENU: [Item<ChannelAction>; 2] = [
     Item::new("Rename channel", ChannelAction::Rename),
     Item::destructive("Delete channel", ChannelAction::Delete),
 ];
@@ -124,9 +137,20 @@ pub enum CardAction {
     Close,
 }
 
-/// A node's request, for the Workspace's view to carry out.
+/// An item of a card's menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CardItem {
+    /// Focus its agent, or all those selected when it is one of them.
+    Focus,
+    /// Ask this of the Workspace's view.
+    Ask(CardAction),
+}
+
+/// What the canvas asks of the Workspace's view.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CanvasRequest {
+    /// Show these agents' live terminals in its place: one to three of them.
+    Focus(Vec<PaneId>),
     /// This pane's card asks.
     Card(PaneId, CardAction),
     /// This channel's hub does.
@@ -189,6 +213,21 @@ struct Making {
     _form: [Subscription; 2],
 }
 
+/// The detail panel, open on `node`.
+struct Panel {
+    node: Node,
+    view: PanelView,
+    /// Its box.
+    message: Entity<MessageBox>,
+    _events: Subscription,
+}
+
+/// The form of the panel its node has.
+enum PanelView {
+    Agent(Entity<AgentPanel>),
+    Channel(Entity<ChannelPanel>),
+}
+
 /// The edges to draw, each with how.
 type Edges = Vec<(Edge, Stroke)>;
 
@@ -216,9 +255,18 @@ pub struct CanvasView {
     camera: Option<Camera>,
     /// Where the plane is in the window, as last drawn.
     bounds: Bounds<Pixels>,
-    selected: Option<Node>,
+    selected: Selection,
     /// The node to bring into view once it has a place.
     to_reveal: Option<Node>,
+    /// The node the last press was on, which a second one opens wherever it lands: selecting
+    /// the node may have put the panel there, or moved the view.
+    pressed: Option<Node>,
+    /// Whether the panel shows when there is something for it to.
+    panel_open: bool,
+    /// The panel, while it shows.
+    panel: Option<Panel>,
+    /// The box that writes to each node a panel has been on, with what is typed in it.
+    messages: HashMap<Node, Entity<MessageBox>>,
     gesture: Option<Gesture>,
     /// A card's or a hub's context menu.
     menu: Option<(AnyView, Subscription)>,
@@ -269,8 +317,12 @@ impl CanvasView {
             unsaved: HashMap::new(),
             camera,
             bounds: Bounds::default(),
-            selected: None,
+            selected: Selection::default(),
             to_reveal: None,
+            pressed: None,
+            panel_open: true,
+            panel: None,
+            messages: HashMap::new(),
             gesture: None,
             menu: None,
             making: None,
@@ -288,9 +340,11 @@ impl CanvasView {
     pub fn set_shown(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.shown = shown;
         self.gesture = None;
+        self.pressed = None;
         self.menu = None;
         self.making = None;
         self.sleep(window, cx);
+        self.update_panel(window, cx);
         if shown {
             self.reread(window, cx);
             cx.notify();
@@ -323,9 +377,11 @@ impl CanvasView {
         self.changed(window, cx);
     }
 
-    /// Drops the selection and what the pointer is at when `gone` says that node went.
+    /// Drops what is kept of each node `gone` says went: its place in the selection, what is
+    /// typed to it, and what the pointer is at.
     fn forget(&mut self, gone: impl Fn(Node) -> bool) {
-        self.selected = self.selected.filter(|node| !gone(*node));
+        self.selected = self.selected.without(&gone);
+        self.messages.retain(|node, _| !gone(*node));
         let held = match self.gesture {
             Some(Gesture::Drag { node, .. }) => Some(node),
             Some(Gesture::Connect { pane, .. }) => Some(Node::Agent(pane)),
@@ -354,23 +410,196 @@ impl CanvasView {
         self.channels.iter().find(|channel| channel.id == id)
     }
 
-    /// Selects `node`; one it hasn't read yet shows selected once it has.
-    pub fn select(&mut self, node: Node, cx: &mut Context<Self>) {
-        self.selected = Some(node);
+    /// The channels `pane`'s agent is in, by name, each with its role.
+    pub fn channels_of(&self, pane: PaneId) -> Vec<ChannelChip> {
+        (self.channels.iter())
+            .filter_map(|channel| {
+                Some(ChannelChip {
+                    name: channel.name.clone().into(),
+                    role: role_in(channel, pane)?,
+                })
+            })
+            .collect()
+    }
+
+    /// Selects `node` alone; one it hasn't read yet shows selected once it has.
+    pub fn select(&mut self, node: Node, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_selected(node.into(), window, cx);
+    }
+
+    fn set_selected(&mut self, selected: Selection, window: &mut Window, cx: &mut Context<Self>) {
+        self.selected = selected;
+        self.update_panel(window, cx);
         cx.notify();
     }
 
     /// Selects `node` and brings it into view, once it has a place.
     pub fn show(&mut self, node: Node, window: &mut Window, cx: &mut Context<Self>) {
         self.to_reveal = Some(node);
-        self.select(node, cx);
+        self.select(node, window, cx);
         self.changed(window, cx);
     }
 
-    /// The node selected.
+    /// [`CanvasView::show`]s `node` with its panel, even if that was closed.
+    pub fn show_with_panel(&mut self, node: Node, window: &mut Window, cx: &mut Context<Self>) {
+        self.panel_open = true;
+        self.show(node, window, cx);
+    }
+
+    /// The one node selected.
     #[cfg(test)]
     pub fn selected(&self) -> Option<Node> {
-        self.selected
+        self.selected.only()
+    }
+
+    /// Whether it has `node`: a card or a hub.
+    fn has(&self, node: Node) -> bool {
+        self.nodes().any(|other| other == node)
+    }
+
+    /// The detail panel, while it shows, for the Workspace's view to draw beside the canvas.
+    pub fn panel(&self) -> Option<AnyView> {
+        self.panel.as_ref().map(|panel| match &panel.view {
+            PanelView::Agent(view) => view.clone().into(),
+            PanelView::Channel(view) => view.clone().into(),
+        })
+    }
+
+    /// Whether the panel shows; `None` while there is nothing for it to.
+    pub fn panel_shows(&self) -> Option<bool> {
+        let node = self.selected.only()?;
+        self.has(node).then_some(self.panel_open)
+    }
+
+    /// Shows the panel, or closes it until it is asked for again. The canvas has the keyboard
+    /// then, not the button pressed for it.
+    pub fn toggle_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.panel_open = !self.panel_open;
+        self.update_panel(window, cx);
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Has the panel show the one node selected, as last heard of. It waits for the pointer to
+    /// let go, and for a menu to close, so it never opens under either.
+    fn update_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.gesture.is_some() || self.menu.is_some() {
+            return;
+        }
+        let node =
+            (self.selected.only()).filter(|node| self.shown && self.panel_open && self.has(*node));
+        if self.panel.as_ref().map(|panel| panel.node) != node {
+            let last = self.panel.take();
+            if let Some(last) = &last
+                && last.message.focus_handle(cx).contains_focused(window, cx)
+            {
+                window.focus(&self.focus, cx);
+            }
+            if let Some(node) = node {
+                if last.is_none() {
+                    // It may cover the node.
+                    self.to_reveal = Some(node);
+                }
+                self.panel = self.open_panel(node, window, cx);
+            }
+            cx.notify();
+        }
+        self.feed_panel(window, cx);
+    }
+
+    /// The panel on `node`.
+    fn open_panel(
+        &mut self,
+        node: Node,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Panel> {
+        let (api, name) = (self.api.clone(), self.name(node)?);
+        let message = match self.messages.get(&node) {
+            Some(message) => message.clone(),
+            None => {
+                let api = api.clone();
+                let message = cx.new(|cx| MessageBox::new(node, name, api, window, cx));
+                self.messages.insert(node, message.clone());
+                message
+            }
+        };
+        let (view, _events) = match node {
+            Node::Agent(pane) => {
+                let (pane, channels) = (self.pane(pane)?.clone(), self.channels.clone());
+                let message = message.clone();
+                let view = cx.new(|_| AgentPanel::new(pane, channels, message, api));
+                let events = cx.subscribe_in(&view, window, Self::on_panel);
+                (PanelView::Agent(view), events)
+            }
+            Node::Channel(channel) => {
+                let (channel, listed) = (self.channel(channel)?.clone(), self.listed());
+                let message = message.clone();
+                let view = cx.new(|cx| ChannelPanel::new(channel, listed, message, api, cx));
+                let events = cx.subscribe_in(&view, window, Self::on_panel);
+                (PanelView::Channel(view), events)
+            }
+        };
+        Some(Panel {
+            node,
+            view,
+            message,
+            _events,
+        })
+    }
+
+    /// Every pane, as a channel's panel lists them.
+    fn listed(&self) -> Vec<Listed> {
+        self.panes.iter().flatten().map(Listed::of).collect()
+    }
+
+    /// Gives the panel what it is on as last heard of.
+    fn feed_panel(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(panel) = &self.panel else {
+            return;
+        };
+        let mut paused = false;
+        match (&panel.view, panel.node) {
+            (PanelView::Agent(view), Node::Agent(pane)) => {
+                if let Some(pane) = self.pane(pane) {
+                    view.update(cx, |view, cx| view.set(pane, &self.channels, cx));
+                }
+            }
+            (PanelView::Channel(view), Node::Channel(channel)) => {
+                if let Some(channel) = self.channel(channel) {
+                    paused = channel.paused;
+                    view.update(cx, |view, cx| view.set(channel, self.listed(), cx));
+                }
+            }
+            _ => {}
+        }
+        if let Some(name) = self.name(panel.node) {
+            (panel.message).update(cx, |message, cx| message.set(name, paused, window, cx));
+        }
+    }
+
+    /// Carries out what the panel asks for.
+    fn on_panel<V>(
+        &mut self,
+        _: &Entity<V>,
+        event: &PanelEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match *event {
+            PanelEvent::Close => self.toggle_panel(window, cx),
+            PanelEvent::Leave => window.focus(&self.focus, cx),
+            PanelEvent::Select(node) => {
+                window.focus(&self.focus, cx);
+                self.show(node, window, cx);
+            }
+            PanelEvent::Focus(pane) => self.focus_on(vec![pane], cx),
+            PanelEvent::Channel(action) => {
+                if let Some(Node::Channel(channel)) = self.panel.as_ref().map(|panel| panel.node) {
+                    cx.emit(CanvasRequest::Channel(channel, action));
+                }
+            }
+        }
     }
 
     fn on_message(&mut self, message: &ServerMessage, window: &mut Window, cx: &mut Context<Self>) {
@@ -379,7 +608,14 @@ impl CanvasView {
                 entity: Changed::Canvas,
                 id,
             } if *id == self.workspace.to_string() => self.reread(window, cx),
-            ServerMessage::Resync => self.reread(window, cx),
+            ServerMessage::Changed {
+                entity: Changed::Channel,
+                id,
+            } => self.reread_posts(Some(id), cx),
+            ServerMessage::Resync => {
+                self.reread(window, cx);
+                self.reread_posts(None, cx);
+            }
             ServerMessage::Activity { pane, line, at } => {
                 self.patch(*pane, window, cx, |pane| {
                     pane.last_line = line.clone();
@@ -404,6 +640,19 @@ impl CanvasView {
         }
     }
 
+    /// Has a channel's panel read its posts again, if it is on the channel `id` or that is
+    /// `None`.
+    fn reread_posts(&self, id: Option<&str>, cx: &mut Context<Self>) {
+        let Some(PanelView::Channel(panel)) = self.panel.as_ref().map(|panel| &panel.view) else {
+            return;
+        };
+        panel.update(cx, |panel, cx| {
+            if id.is_none_or(|id| id == panel.channel().to_string()) {
+                panel.reread(cx);
+            }
+        });
+    }
+
     /// Changes the pane `id` with `f`, drawing its card again if that changed it.
     fn patch(
         &mut self,
@@ -419,6 +668,7 @@ impl CanvasView {
         f(pane);
         if *pane != before && card::agent(pane).is_some() {
             self.sleep(window, cx);
+            self.feed_panel(window, cx);
             if self.shown {
                 cx.notify();
             }
@@ -450,6 +700,7 @@ impl CanvasView {
     fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.shown {
             self.settle(window, cx);
+            self.update_panel(window, cx);
             cx.notify();
         }
         self.sleep(window, cx);
@@ -530,7 +781,7 @@ impl CanvasView {
     }
 
     fn has_selected(&self, channel: &Channel) -> bool {
-        self.selected == Some(Node::Channel(channel.id))
+        self.selected.has(Node::Channel(channel.id))
     }
 
     /// Gives each node with no place a free one near the middle of the view, and saves it; then
@@ -573,7 +824,7 @@ impl CanvasView {
             && self.place(node).is_some()
         {
             self.to_reveal = None;
-            self.reveal(node, cx);
+            self.reveal(node, window, cx);
         }
     }
 
@@ -690,8 +941,31 @@ impl CanvasView {
         Bounds::new(bounds.origin + self.bounds.origin, bounds.size)
     }
 
-    fn request(&self, pane: PaneId, action: CardAction, cx: &mut Context<Self>) {
-        cx.emit(CanvasRequest::Card(pane, action));
+    /// The agents Focus on `pane`'s card shows: all those selected when it is one of them, else
+    /// its own; none when they are too many.
+    fn focus_from(&self, pane: PaneId) -> Option<Vec<PaneId>> {
+        let panes = match self.selected.has(Node::Agent(pane)) {
+            true => self.selected.agents().to_vec(),
+            false => vec![pane],
+        };
+        (panes.len() <= FOCUS_MAX).then_some(panes)
+    }
+
+    /// Asks for the live terminals of `panes`, one to three of them.
+    fn focus_on(&self, panes: Vec<PaneId>, cx: &mut Context<Self>) {
+        cx.emit(CanvasRequest::Focus(panes));
+    }
+
+    /// Does what `item` of the menu of `pane`'s card says.
+    fn pick(&mut self, pane: PaneId, item: CardItem, cx: &mut Context<Self>) {
+        match item {
+            CardItem::Ask(action) => cx.emit(CanvasRequest::Card(pane, action)),
+            CardItem::Focus => {
+                if let Some(panes) = self.focus_from(pane) {
+                    self.focus_on(panes, cx);
+                }
+            }
+        }
     }
 
     /// The left button went down on the plane.
@@ -705,8 +979,8 @@ impl CanvasView {
         cx.notify();
     }
 
-    /// The left button went down on `node`: selects it and may start a drag; twice does what
-    /// Enter does.
+    /// The left button went down on `node`: selects it, or with Shift adds or removes it, and
+    /// may start a drag.
     fn press_node(
         &mut self,
         node: Node,
@@ -716,27 +990,52 @@ impl CanvasView {
     ) {
         cx.stop_propagation();
         window.focus(&self.focus, cx);
-        self.selected = Some(node);
-        cx.notify();
-        if event.click_count == 2 {
-            self.gesture = None;
-            self.open_selected(cx);
-            return;
-        }
         self.gesture = self.place(node).map(|start| Gesture::Drag {
             node,
             from: event.position,
             start,
             at: None,
         });
+        let selected = match event.modifiers.shift {
+            true => self.selected.toggled(node),
+            false => {
+                self.pressed = Some(node);
+                node.into()
+            }
+        };
+        self.set_selected(selected, window, cx);
     }
 
-    /// Opens what is selected, as a double-click and Enter do: a card's pane.
-    fn open_selected(&mut self, cx: &mut Context<Self>) {
-        match self.selected {
-            Some(Node::Agent(pane)) => self.request(pane, CardAction::Show, cx),
-            // Its panel is to take the keyboard (#485).
-            Some(Node::Channel(_)) | None => {}
+    /// The left button went down anywhere in the window, for the `clicks`th time there: twice
+    /// opens the node the first was on. Whether it did, which leaves nothing for what is there.
+    fn press_again(&mut self, clicks: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let node = self.pressed.take().filter(|node| self.has(*node));
+        match node {
+            Some(node) if clicks == 2 => {
+                self.gesture = None;
+                self.set_selected(node.into(), window, cx);
+                self.open_selected(window, cx);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Opens what is selected, as a double-click and Enter do: the live terminals of up to
+    /// three agents, or a channel's panel with the keyboard in its box.
+    fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.selected {
+            Selection::Agents(panes) if panes.len() <= FOCUS_MAX => {
+                self.focus_on(panes.clone(), cx);
+            }
+            Selection::Channel(_) => {
+                self.panel_open = true;
+                self.update_panel(window, cx);
+                if let Some(panel) = &self.panel {
+                    (panel.message).update(cx, |message, cx| message.focus(window, cx));
+                }
+            }
+            Selection::Agents(_) | Selection::Nothing => {}
         }
     }
 
@@ -815,7 +1114,7 @@ impl CanvasView {
                 let name = self.name(node);
                 self.save(vec![(node, at)], name, window, cx);
             }
-            Some(Gesture::Pan { moved: false, .. }) => self.selected = None,
+            Some(Gesture::Pan { moved: false, .. }) => self.selected = Selection::Nothing,
             Some(Gesture::Connect {
                 pane,
                 port,
@@ -825,6 +1124,7 @@ impl CanvasView {
             }) => self.connect(pane, port, to, role, window, cx),
             _ => {}
         }
+        self.update_panel(window, cx);
         cx.notify();
     }
 
@@ -918,13 +1218,12 @@ impl CanvasView {
                 },
             ),
         ];
-        self.selected = None;
         self.making = Some(Making {
             form,
             dropped,
             _form,
         });
-        cx.notify();
+        self.set_selected(Selection::Nothing, window, cx);
     }
 
     /// Shows `channel`, just made, selected: where the edge was dropped, or in a free place.
@@ -975,18 +1274,20 @@ impl CanvasView {
         self.move_camera(|camera| camera.zoomed_to(camera.zoom * by, at), cx);
     }
 
-    /// Opens `node`'s context menu of `items` at `at`, in the window, selecting it; what is
-    /// picked goes on as `ask` says.
+    /// Opens `node`'s context menu of `items` at `at`, in the window, selecting it unless it
+    /// is among those selected; `pick` does what is picked.
     fn open_menu<A: Copy + 'static>(
         &mut self,
         node: Node,
         items: &[Item<A>],
-        ask: impl Fn(A) -> CanvasRequest + 'static,
+        pick: impl Fn(&mut Self, A, &mut Context<Self>) + 'static,
         at: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.selected = Some(node);
+        if !self.selected.has(node) {
+            self.selected = node.into();
+        }
         self.gesture = None;
         let menu = cx.new(|cx| ContextMenu::new(items.to_vec(), at, cx));
         window.focus(&menu.focus_handle(cx), cx);
@@ -996,8 +1297,9 @@ impl CanvasView {
             move |this, _, Closed(picked): &Closed<A>, window, cx| {
                 this.menu = None;
                 window.focus(&this.focus, cx);
+                this.update_panel(window, cx);
                 if let Some(action) = picked {
-                    cx.emit(ask(*action));
+                    pick(this, *action, cx);
                 }
                 cx.notify();
             },
@@ -1006,36 +1308,38 @@ impl CanvasView {
         cx.notify();
     }
 
-    /// Selects the node `step` along from the selected one, wrapping around, and brings it into
-    /// view.
-    fn step(&mut self, step: isize, cx: &mut Context<Self>) {
+    /// Selects the node `step` along from the one selected last, wrapping around, and brings it
+    /// into view.
+    fn step(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
         let nodes: Vec<Node> = self.nodes().collect();
         if nodes.is_empty() {
             return;
         }
-        let at = (self.selected).and_then(|node| nodes.iter().position(|other| *other == node));
+        let last = self.selected.last();
+        let at = last.and_then(|node| nodes.iter().position(|other| *other == node));
         let to = match at {
             Some(at) => (at as isize + step).rem_euclid(nodes.len() as isize) as usize,
             None if step > 0 => 0,
             None => nodes.len() - 1,
         };
-        self.selected = Some(nodes[to]);
-        self.reveal(nodes[to], cx);
-        cx.notify();
+        self.set_selected(nodes[to].into(), window, cx);
+        self.reveal(nodes[to], window, cx);
     }
 
-    /// Pans to put `node` in the middle, unless all of it shows.
-    fn reveal(&mut self, node: Node, cx: &mut Context<Self>) {
+    /// Pans to put `node` in the middle, unless all of it that draws shows.
+    fn reveal(&mut self, node: Node, window: &Window, cx: &mut Context<Self>) {
         let (Some(place), Some(camera)) = (self.place(node), self.camera) else {
             return;
         };
-        let (node, shown) = (node.rect(place), camera.visible(self.bounds.size));
-        let within = node.x >= shown.x
-            && node.y >= shown.y
-            && node.x + node.w <= shown.x + shown.w
-            && node.y + node.h <= shown.y + shown.h;
-        if !within {
-            let middle = node.middle();
+        let frame = match node {
+            Node::Agent(pane) => self.card_frame(pane),
+            Node::Channel(id) => {
+                (self.channel(id)).and_then(|channel| self.hub_frame(channel, window))
+            }
+        };
+        let plane = Bounds::new(Point::default(), self.bounds.size);
+        if !frame.is_some_and(|frame| frame.bounds.is_contained_within(&plane)) {
+            let (middle, shown) = (node.rect(place).middle(), camera.visible(self.bounds.size));
             let camera = Camera {
                 x: middle.x - shown.w / 2.,
                 y: middle.y - shown.h / 2.,
@@ -1062,7 +1366,7 @@ impl CanvasView {
                     continue;
                 };
                 let selected =
-                    self.has_selected(channel) || self.selected == Some(Node::Agent(pane.id));
+                    self.has_selected(channel) || self.selected.has(Node::Agent(pane.id));
                 let (color, width) = match (pane.state, selected) {
                     (AgentState::Blocked, _) => (s.destructive, EDGE),
                     (_, true) => (s.foreground, EDGE_SELECTED),
@@ -1134,34 +1438,29 @@ impl CanvasView {
     /// The plane itself: it tells the view its bounds, draws the grid's dots and `edges`, and
     /// follows the pointer anywhere in the window while the button is down.
     fn plane(&self, edges: Edges, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let color = cx.theme().semantic().border;
-        let ((first, step), pressed) = (
-            self.camera.unwrap_or_default().grid(),
-            self.gesture.is_some(),
-        );
+        let (camera, pressed) = (self.camera.unwrap_or_default(), self.gesture.is_some());
         let (laid_out, moves, ups) = (cx.weak_entity(), cx.weak_entity(), cx.weak_entity());
+        let downs = cx.weak_entity();
         canvas(
             move |bounds, window, cx| {
                 let _ = laid_out.update(cx, |this, cx| this.laid_out(bounds, window, cx));
             },
-            move |bounds, (), window, _| {
-                let dots = |from: f64, length: Pixels| {
-                    let count = ((f64::from(length) - from) / step).ceil().max(0.) as usize;
-                    // On whole pixels, so every dot is as sharp as the next.
-                    (0..count).map(move |at| px((from + at as f64 * step).round() as f32))
-                };
-                for y in dots(first.y, bounds.size.height) {
-                    for x in dots(first.x, bounds.size.width) {
-                        let dot = Bounds::new(
-                            bounds.origin + point(x - px(DOT / 2.), y - px(DOT / 2.)),
-                            size(px(DOT), px(DOT)),
-                        );
-                        window.paint_quad(fill(dot, color));
-                    }
-                }
+            move |bounds, (), window, cx| {
+                grid::paint(bounds, camera, window, cx);
                 for (edge, stroke) in edges {
                     edge.paint(bounds.origin, stroke, window);
                 }
+                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Capture || event.button != MouseButton::Left {
+                        return;
+                    }
+                    let opened = downs.update(cx, |this, cx| {
+                        this.press_again(event.click_count, window, cx)
+                    });
+                    if opened.unwrap_or_default() {
+                        cx.stop_propagation();
+                    }
+                });
                 if !pressed {
                     return;
                 }
@@ -1198,7 +1497,7 @@ impl CanvasView {
             .filter_map(|pane| Some((pane, self.place(Node::Agent(pane.id))?)))
             .filter(|(_, place)| Rect::agent(*place).overlaps(shown))
             .collect();
-        panes.sort_by_key(|(pane, _)| self.selected == Some(Node::Agent(pane.id)));
+        panes.sort_by_key(|(pane, _)| self.selected.has(Node::Agent(pane.id)));
         (panes.into_iter())
             .filter_map(|(pane, place)| {
                 let card = Card::of(pane, &self.prs, now)?;
@@ -1270,8 +1569,10 @@ impl CanvasView {
                     // Or the plane takes the keyboard back from the menu.
                     cx.stop_propagation();
                     let (node, at) = (Node::Channel(id), event.position);
-                    let ask = move |action| CanvasRequest::Channel(id, action);
-                    this.open_menu(node, &HUB_MENU, ask, at, window, cx);
+                    let pick = move |_: &mut Self, action, cx: &mut Context<Self>| {
+                        cx.emit(CanvasRequest::Channel(id, action));
+                    };
+                    this.open_menu(node, &HUB_MENU, pick, at, window, cx);
                 }),
             )
             .child(pill.ring(ring))
@@ -1369,8 +1670,9 @@ impl CanvasView {
     fn card(&self, card: Card, frame: Frame, cx: &mut Context<Self>) -> AnyElement {
         let (pane, name) = (card.pane, card.name.clone());
         let this = cx.weak_entity();
-        let menu = dropdown(&CARD_MENU, move |action, _, cx| {
-            let _ = this.update(cx, |this, cx| this.request(pane, action, cx));
+        let can_focus = self.focus_from(pane).is_some();
+        let menu = dropdown(&card_menu(can_focus), move |item, _, cx| {
+            let _ = this.update(cx, |this, cx| this.pick(pane, item, cx));
         });
         let button = |id: &'static str, icon: IconName| {
             Button::new(id)
@@ -1388,10 +1690,14 @@ impl CanvasView {
         };
         let actions = vec![
             buttons()
-                .debug_selector(|| "open card".into())
-                .child(button("open-card", IconName::Maximize2).on_click(
-                    cx.listener(move |this, _, _, cx| this.request(pane, CardAction::Show, cx)),
-                ))
+                .debug_selector(|| "focus card".into())
+                .child(
+                    button("focus-card", IconName::Maximize2)
+                        .disabled(!can_focus)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.pick(pane, CardItem::Focus, cx);
+                        })),
+                )
                 .into_any_element(),
             buttons()
                 .debug_selector(|| "card menu".into())
@@ -1402,7 +1708,7 @@ impl CanvasView {
                 )
                 .into_any_element(),
         ];
-        let selected = self.selected == Some(Node::Agent(pane));
+        let selected = self.selected.has(Node::Agent(pane));
         let ports = [Port::Left, Port::Right].map(|port| self.port(pane, &name, port, frame, cx));
         div()
             .id(SharedString::from(format!("card-{pane}")))
@@ -1422,8 +1728,11 @@ impl CanvasView {
                     // Or the plane takes the keyboard back from the menu.
                     cx.stop_propagation();
                     let (node, at) = (Node::Agent(pane), event.position);
-                    let ask = move |action| CanvasRequest::Card(pane, action);
-                    this.open_menu(node, &CARD_MENU, ask, at, window, cx);
+                    let pick = move |this: &mut Self, item, cx: &mut Context<Self>| {
+                        this.pick(pane, item, cx);
+                    };
+                    let menu = card_menu(can_focus);
+                    this.open_menu(node, &menu, pick, at, window, cx);
                 }),
             )
             .child(
@@ -1657,11 +1966,11 @@ fn role_in(channel: &Channel, pane: PaneId) -> Option<ChannelRole> {
 }
 
 /// Lets `write` finish, and says `title` in a toast if it fails.
-fn toast_failure(
+pub fn toast_failure<V: 'static>(
     write: Task<anyhow::Result<()>>,
     title: String,
     window: &mut Window,
-    cx: &mut Context<CanvasView>,
+    cx: &mut Context<V>,
 ) {
     cx.spawn_in(window, async move |this, cx| {
         if let Err(err) = write.await {
@@ -1720,14 +2029,19 @@ impl Render for CanvasView {
             .debug_selector(|| "canvas".into())
             .key_context(keymap::CANVAS)
             .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &NextCard, _, cx| this.step(1, cx)))
-            .on_action(cx.listener(|this, _: &PreviousCard, _, cx| this.step(-1, cx)))
-            .on_action(cx.listener(|this, _: &OpenCard, _, cx| this.open_selected(cx)))
-            .on_action(cx.listener(|this, _: &ClearSelection, _, cx| {
+            .on_action(cx.listener(|this, _: &NextCard, window, cx| this.step(1, window, cx)))
+            .on_action(cx.listener(|this, _: &PreviousCard, window, cx| {
+                this.step(-1, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenCard, window, cx| {
+                this.open_selected(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ClearSelection, window, cx| {
                 // A drag under way is given up, its node back where it was.
                 if this.gesture.take().is_none() {
-                    this.selected = None;
+                    this.selected = Selection::Nothing;
                 }
+                this.update_panel(window, cx);
                 cx.notify();
             }))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::press_plane))
@@ -1768,8 +2082,9 @@ impl Render for CanvasView {
     }
 }
 
+/// Its tests, and the harness the panels' tests share.
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -1777,7 +2092,7 @@ mod tests {
     use agentdeck_client::ws::{Event, Remote};
     use agentdeck_core::{Agent, PaneKind};
     use brrritscold_core_gpui::Root;
-    use gpui::{Modifiers, ScrollDelta, TestAppContext, TouchPhase, VisualTestContext};
+    use gpui::{Modifiers, ScrollDelta, TestAppContext, TouchPhase, VisualTestContext, size};
 
     use super::*;
     use crate::api::fake::FakeApi;
@@ -1790,8 +2105,21 @@ mod tests {
 
     const WORKSPACE: u32 = 1;
 
-    struct Harness {
-        api: Arc<FakeApi>,
+    /// The canvas with its panel beside it, as the Workspace's view shows them.
+    struct Beside(Entity<CanvasView>);
+
+    impl Render for Beside {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .flex()
+                .child(div().flex_1().min_w_0().child(self.0.clone()))
+                .children(self.0.read(cx).panel())
+        }
+    }
+
+    pub struct Harness {
+        pub api: Arc<FakeApi>,
         remote: Remote,
         _connection: Entity<Connection>,
         view: Entity<CanvasView>,
@@ -1800,7 +2128,7 @@ mod tests {
     }
 
     /// An agent called `name` in pane `n`.
-    fn agent(n: u32, name: &str) -> Pane {
+    pub fn agent(n: u32, name: &str) -> Pane {
         Pane {
             kind: PaneKind::Agent,
             agent: Some(Agent::Claude),
@@ -1809,7 +2137,7 @@ mod tests {
         }
     }
 
-    fn node(pane: u32, x: f64, y: f64) -> CanvasNode {
+    pub fn node(pane: u32, x: f64, y: f64) -> CanvasNode {
         CanvasNode {
             pane: Some(id(pane)),
             channel: None,
@@ -1854,7 +2182,8 @@ mod tests {
             let canvas =
                 cx.new(|cx| CanvasView::new(id(WORKSPACE), api.clone(), &connection, window, cx));
             view = Some(canvas.clone());
-            Root::new(canvas, window, cx)
+            let beside = cx.new(|_| Beside(canvas));
+            Root::new(beside, window, cx)
         });
         let cx = VisualTestContext::from_window(*window, cx).into_mut();
         cx.simulate_resize(size(px(1200.), px(800.)));
@@ -1863,7 +2192,7 @@ mod tests {
         let seen = requests.clone();
         let _requests = cx.update(|_, cx| {
             cx.subscribe(&view, move |_, request: &CanvasRequest, _| {
-                seen.borrow_mut().push(*request);
+                seen.borrow_mut().push(request.clone());
             })
         });
         let harness = Harness {
@@ -1888,7 +2217,7 @@ mod tests {
 
     impl Harness {
         /// Runs `f` on the canvas in its window, then lets what it started finish and draws.
-        fn act(
+        pub fn act(
             &self,
             f: impl FnOnce(&mut CanvasView, &mut Window, &mut Context<CanvasView>),
             cx: &mut VisualTestContext,
@@ -1897,7 +2226,7 @@ mod tests {
             settle(cx);
         }
 
-        fn deliver(&self, message: ServerMessage, cx: &mut VisualTestContext) {
+        pub fn deliver(&self, message: ServerMessage, cx: &mut VisualTestContext) {
             (self.remote.events.try_send(Event::Message(message))).unwrap();
             settle(cx);
         }
@@ -1912,15 +2241,15 @@ mod tests {
             })
         }
 
-        fn selected(&self, cx: &mut VisualTestContext) -> Option<Node> {
-            self.read(cx, |canvas| canvas.selected)
+        pub fn selected(&self, cx: &mut VisualTestContext) -> Option<Node> {
+            self.read(cx, |canvas| canvas.selected())
         }
 
         fn camera(&self, cx: &mut VisualTestContext) -> Camera {
             self.read(cx, |canvas| canvas.camera).expect("a camera")
         }
 
-        fn requests(&self) -> Vec<CanvasRequest> {
+        pub fn requests(&self) -> Vec<CanvasRequest> {
             self.requests.borrow().clone()
         }
 
@@ -1932,7 +2261,7 @@ mod tests {
         }
 
         /// Reads the channels again, as the shell does on each `changed`.
-        fn read_channels(&self, cx: &mut VisualTestContext) {
+        pub fn read_channels(&self, cx: &mut VisualTestContext) {
             let channels = self.api.snapshot_now().channels;
             self.act(
                 |canvas, window, cx| canvas.set_channels(&channels, window, cx),
@@ -1952,7 +2281,7 @@ mod tests {
     }
 
     /// Channel `n` of workspace 1, called `name`, with `members`: each one's pane and role.
-    fn channel(n: u32, name: &str, members: &[(u32, ChannelRole)]) -> Channel {
+    pub fn channel(n: u32, name: &str, members: &[(u32, ChannelRole)]) -> Channel {
         let members = members.iter().map(|(pane, role)| ChannelMember {
             pane: id(*pane),
             role: *role,
@@ -1965,12 +2294,12 @@ mod tests {
     }
 
     /// The node of channel `n`'s hub, its middle at `x`, `y`.
-    fn hub(n: u32, x: f64, y: f64) -> CanvasNode {
+    pub fn hub(n: u32, x: f64, y: f64) -> CanvasNode {
         Node::Channel(id(n)).saved(Place { x, y })
     }
 
     /// [`open`] with `channels` too.
-    fn open_with(
+    pub fn open_with(
         panes: Vec<Pane>,
         channels: Vec<Channel>,
         nodes: Vec<CanvasNode>,
@@ -1986,7 +2315,7 @@ mod tests {
     }
 
     /// Lets what is under way finish and draws, twice, since a draw tells it its bounds.
-    fn settle(cx: &mut VisualTestContext) {
+    pub fn settle(cx: &mut VisualTestContext) {
         for _ in 0..2 {
             cx.run_until_parked();
             cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -1995,15 +2324,42 @@ mod tests {
     }
 
     /// The middle of what is drawn as `selector`.
-    fn middle(selector: &'static str, cx: &mut VisualTestContext) -> Point<Pixels> {
+    pub fn middle(selector: &'static str, cx: &mut VisualTestContext) -> Point<Pixels> {
         let bounds = cx.debug_bounds(selector);
         bounds.unwrap_or_else(|| panic!("{selector}")).center()
     }
 
     /// Clicks the middle of what is drawn as `selector`.
-    fn click(selector: &'static str, cx: &mut VisualTestContext) {
+    pub fn click(selector: &'static str, cx: &mut VisualTestContext) {
         let at = middle(selector, cx);
         cx.simulate_click(at, Modifiers::none());
+        settle(cx);
+    }
+
+    /// Double-clicks what is drawn as `selector`, where the first click found it.
+    pub fn double_click(selector: &'static str, cx: &mut VisualTestContext) {
+        let at = middle(selector, cx);
+        for clicks in [1, 2] {
+            cx.simulate_event(MouseDownEvent {
+                button: MouseButton::Left,
+                position: at,
+                click_count: clicks,
+                ..Default::default()
+            });
+            cx.simulate_event(MouseUpEvent {
+                button: MouseButton::Left,
+                position: at,
+                click_count: clicks,
+                ..Default::default()
+            });
+            settle(cx);
+        }
+    }
+
+    /// Clicks the middle of what is drawn as `selector` with Shift held.
+    fn shift_click(selector: &'static str, cx: &mut VisualTestContext) {
+        let at = middle(selector, cx);
+        cx.simulate_click(at, Modifiers::shift());
         settle(cx);
     }
 
@@ -2445,10 +2801,13 @@ mod tests {
         fn should_clear_on_escape_and_on_a_click_on_the_plane(cx: &mut TestAppContext) {
             let (harness, cx) = two(cx);
             for clear in ["escape", "click"] {
-                harness.act(|canvas, _, cx| canvas.select(Node::Agent(id(1)), cx), cx);
+                harness.act(
+                    |canvas, window, cx| canvas.select(Node::Agent(id(1)), window, cx),
+                    cx,
+                );
                 match clear {
                     "click" => {
-                        cx.simulate_click(point(px(900.), px(300.)), Modifiers::none());
+                        cx.simulate_click(point(px(700.), px(300.)), Modifiers::none());
                     }
                     key => cx.simulate_keystrokes(key),
                 }
@@ -2458,9 +2817,28 @@ mod tests {
         }
 
         #[gpui::test]
+        fn should_add_and_remove_cards_with_shift(cx: &mut TestAppContext) {
+            let (harness, cx) = two(cx);
+            let agents = |cx: &mut VisualTestContext| {
+                harness.read(cx, |canvas| canvas.selected.agents().to_vec())
+            };
+
+            click("card fix", cx);
+            shift_click("card impl", cx);
+            assert_eq!(agents(cx), [id(2), id(1)]);
+            shift_click("card fix", cx);
+            assert_eq!(agents(cx), [id(1)]);
+            click("card fix", cx);
+            assert_eq!(agents(cx), [id(2)], "a plain click selects it alone");
+        }
+
+        #[gpui::test]
         fn should_drop_a_card_that_went(cx: &mut TestAppContext) {
             let (harness, cx) = two(cx);
-            harness.act(|canvas, _, cx| canvas.select(Node::Agent(id(1)), cx), cx);
+            harness.act(
+                |canvas, window, cx| canvas.select(Node::Agent(id(1)), window, cx),
+                cx,
+            );
 
             let rest = vec![agent(2, "fix")];
             harness.act(|canvas, window, cx| canvas.set_panes(rest, window, cx), cx);
@@ -2477,26 +2855,17 @@ mod tests {
         }
 
         #[gpui::test]
-        fn should_show_its_pane_on_a_double_click_enter_or_its_button(cx: &mut TestAppContext) {
+        fn should_ask_for_focus_on_a_double_click_enter_or_its_button(cx: &mut TestAppContext) {
             let (harness, cx) = one(cx);
-            let show = CanvasRequest::Card(id(1), CardAction::Show);
+            let focus = || CanvasRequest::Focus(vec![id(1)]);
 
-            let at = middle("card impl", cx);
-            cx.simulate_event(MouseDownEvent {
-                button: MouseButton::Left,
-                position: at,
-                click_count: 2,
-                ..Default::default()
-            });
-            settle(cx);
-            assert_eq!(harness.requests(), [show]);
+            double_click("card impl", cx);
+            assert_eq!(harness.requests(), [focus()]);
             cx.simulate_keystrokes("enter");
             settle(cx);
-            assert_eq!(harness.requests(), [show; 2]);
-            let button = middle("open card", cx);
-            cx.simulate_click(button, Modifiers::none());
-            settle(cx);
-            assert_eq!(harness.requests(), [show; 3]);
+            assert_eq!(harness.requests(), [focus(), focus()]);
+            click("focus card", cx);
+            assert_eq!(harness.requests(), [focus(), focus(), focus()]);
         }
 
         /// Right-clicks the card, opening its menu.
@@ -2509,11 +2878,13 @@ mod tests {
 
         #[gpui::test]
         fn should_offer_its_menu_on_a_right_click(cx: &mut TestAppContext) {
-            for (label, action) in [
-                ("menu Show in Panes", CardAction::Show),
-                ("menu Rename agent", CardAction::Rename),
-                ("menu Copy pane id", CardAction::CopyId),
-                ("menu Close pane", CardAction::Close),
+            let card = |action| CanvasRequest::Card(id(1), action);
+            for (label, asked) in [
+                ("menu Focus", CanvasRequest::Focus(vec![id(1)])),
+                ("menu Show in Panes", card(CardAction::Show)),
+                ("menu Rename agent", card(CardAction::Rename)),
+                ("menu Copy pane id", card(CardAction::CopyId)),
+                ("menu Close pane", card(CardAction::Close)),
             ] {
                 let (harness, cx) = one(cx);
                 right_click(cx);
@@ -2523,7 +2894,7 @@ mod tests {
                 cx.simulate_click(item, Modifiers::none());
                 settle(cx);
 
-                assert_eq!(harness.requests(), [CanvasRequest::Card(id(1), action)]);
+                assert_eq!(harness.requests(), [asked]);
                 assert!(cx.debug_bounds("context menu").is_none(), "{label}");
             }
         }
@@ -2533,7 +2904,7 @@ mod tests {
             let (harness, cx) = one(cx);
             right_click(cx);
 
-            cx.simulate_keystrokes("down down enter");
+            cx.simulate_keystrokes("down down down enter");
             settle(cx);
 
             let rename = CanvasRequest::Card(id(1), CardAction::Rename);
@@ -2561,8 +2932,216 @@ mod tests {
         }
     }
 
-    const MEMBER: ChannelRole = ChannelRole::Member;
-    const LISTENER: ChannelRole = ChannelRole::Listener;
+    mod focusing {
+        use super::*;
+
+        /// Agents 1 to 4, `a` to `d`, a row, with room between them.
+        fn four(cx: &mut TestAppContext) -> (Harness, &mut VisualTestContext) {
+            let agents = [(1, "a"), (2, "b"), (3, "c"), (4, "d")];
+            let nodes = [(1, 0., 0.), (2, 600., 0.), (3, 0., 400.), (4, 600., 400.)];
+            let (harness, cx) = open(
+                agents.map(|(n, name)| agent(n, name)).to_vec(),
+                nodes.map(|(n, x, y)| node(n, x, y)).to_vec(),
+                cx,
+            );
+            // Or the panel covers `b` and `d`.
+            harness.act(|canvas, window, cx| canvas.toggle_panel(window, cx), cx);
+            (harness, cx)
+        }
+
+        #[gpui::test]
+        fn should_take_all_those_selected_from_any_of_them(cx: &mut TestAppContext) {
+            let (harness, cx) = four(cx);
+            click("card c", cx);
+            shift_click("card a", cx);
+            shift_click("card b", cx);
+            let all = CanvasRequest::Focus(vec![id(3), id(1), id(2)]);
+
+            cx.simulate_keystrokes("enter");
+            settle(cx);
+            assert_eq!(harness.requests(), std::slice::from_ref(&all));
+
+            let at = middle("card a", cx);
+            cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+            settle(cx);
+            click("menu Focus", cx);
+            assert_eq!(harness.requests(), [all.clone(), all], "the menu's");
+
+            double_click("card b", cx);
+            let last = harness.requests().pop();
+            assert_eq!(last, Some(CanvasRequest::Focus(vec![id(2)])));
+        }
+
+        #[gpui::test]
+        fn should_take_only_a_card_that_is_not_selected(cx: &mut TestAppContext) {
+            let (harness, cx) = four(cx);
+            click("card a", cx);
+            shift_click("card b", cx);
+
+            harness.act(|canvas, _, cx| canvas.pick(id(3), CardItem::Focus, cx), cx);
+
+            assert_eq!(harness.requests(), [CanvasRequest::Focus(vec![id(3)])]);
+        }
+
+        #[gpui::test]
+        fn should_do_nothing_with_four_selected(cx: &mut TestAppContext) {
+            let (harness, cx) = four(cx);
+            click("card a", cx);
+            for card in ["card b", "card c", "card d"] {
+                shift_click(card, cx);
+            }
+
+            cx.simulate_keystrokes("enter");
+            settle(cx);
+            click("focus card", cx);
+            let at = middle("card a", cx);
+            cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+            settle(cx);
+            click("menu Focus", cx);
+
+            assert!(harness.requests().is_empty(), "{:?}", harness.requests());
+            assert!(cx.debug_bounds("context menu").is_some(), "it is dead");
+        }
+    }
+
+    mod panel {
+        use super::*;
+
+        fn shows(cx: &mut VisualTestContext) -> bool {
+            cx.debug_bounds("detail panel").is_some()
+        }
+
+        /// `impl` and `low` at the left, `fix` and the channel `review` at the right, where the
+        /// panel goes.
+        fn three(cx: &mut TestAppContext) -> (Harness, &mut VisualTestContext) {
+            let panes = vec![agent(1, "impl"), agent(2, "fix"), agent(3, "low")];
+            let channels = vec![channel(5, "review", &[(1, MEMBER)])];
+            let nodes = vec![
+                node(1, 0., 0.),
+                node(2, 600., 0.),
+                node(3, 0., 400.),
+                hub(5, 1000., 600.),
+            ];
+            open_with(panes, channels, nodes, cx)
+        }
+
+        #[gpui::test]
+        fn should_open_on_the_one_node_selected_once_the_button_is_up(cx: &mut TestAppContext) {
+            let (harness, cx) = three(cx);
+            assert!(!shows(cx));
+
+            let at = middle("card impl", cx);
+            cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+            settle(cx);
+            assert!(!shows(cx), "a drag may follow");
+            cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+            settle(cx);
+            assert!(shows(cx));
+
+            shift_click("card low", cx);
+            assert!(!shows(cx), "two are selected");
+            assert_eq!(harness.read(cx, |canvas| canvas.panel_shows()), None);
+        }
+
+        #[gpui::test]
+        fn should_stay_closed_until_asked_for(cx: &mut TestAppContext) {
+            let (harness, cx) = three(cx);
+            click("card impl", cx);
+            assert_eq!(harness.read(cx, |canvas| canvas.panel_shows()), Some(true));
+
+            click("close panel", cx);
+            assert!(!shows(cx));
+            click("card impl", cx);
+            assert!(!shows(cx));
+            assert_eq!(harness.read(cx, |canvas| canvas.panel_shows()), Some(false));
+
+            harness.act(|canvas, window, cx| canvas.toggle_panel(window, cx), cx);
+            assert!(shows(cx));
+        }
+
+        #[gpui::test]
+        fn should_bring_the_node_it_covers_back_into_view(cx: &mut TestAppContext) {
+            let (harness, cx) = three(cx);
+            let before = harness.camera(cx);
+
+            click("card impl", cx);
+            assert_eq!(harness.camera(cx), before, "it covers another");
+            click("close panel", cx);
+            harness.act(|canvas, window, cx| canvas.toggle_panel(window, cx), cx);
+            click("card fix", cx);
+            assert_eq!(harness.camera(cx), before, "it was open already");
+            click("canvas", cx);
+            click("hub review", cx);
+
+            let (hub, panel) = (
+                cx.debug_bounds("hub review").expect("the hub"),
+                cx.debug_bounds("detail panel").expect("the panel"),
+            );
+            assert!(hub.right() < panel.left(), "{hub:?} {panel:?}");
+        }
+
+        #[gpui::test]
+        fn should_open_a_node_it_opened_over(cx: &mut TestAppContext) {
+            let (harness, cx) = three(cx);
+            let covered = CanvasRequest::Focus(vec![id(2)]);
+
+            double_click("card fix", cx);
+
+            assert_eq!(harness.requests(), [covered]);
+        }
+
+        #[gpui::test]
+        fn should_give_a_channels_box_the_keyboard_on_a_double_click_or_enter(
+            cx: &mut TestAppContext,
+        ) {
+            for key in [None, Some("enter")] {
+                let (harness, cx) = three(cx);
+                click("hub review", cx);
+                click("close panel", cx);
+
+                match key {
+                    None => double_click("hub review", cx),
+                    Some(key) => cx.simulate_keystrokes(key),
+                }
+                settle(cx);
+                cx.simulate_input("hello");
+                cx.simulate_keystrokes("enter");
+                settle(cx);
+
+                let posted = harness.api.posted.lock().unwrap().clone();
+                assert_eq!(posted, [(id(5), "hello".to_owned())], "{key:?}");
+            }
+        }
+
+        #[gpui::test]
+        fn should_give_the_canvas_the_keyboard_back(cx: &mut TestAppContext) {
+            let (harness, cx) = three(cx);
+            let on_canvas = |cx: &mut VisualTestContext| {
+                cx.update(|window, cx| harness.view.read(cx).focus.is_focused(window))
+            };
+            let focus_box = |cx: &mut VisualTestContext| {
+                click("hub review", cx);
+                cx.simulate_keystrokes("enter");
+                settle(cx);
+                assert!(!on_canvas(cx));
+            };
+
+            focus_box(cx);
+            cx.simulate_keystrokes("escape");
+            settle(cx);
+            assert!(on_canvas(cx), "Escape");
+            focus_box(cx);
+            click("close panel", cx);
+            assert!(on_canvas(cx), "closed");
+            focus_box(cx);
+            harness.api.set(Snapshot::default());
+            harness.read_channels(cx);
+            assert!(on_canvas(cx), "its channel went");
+        }
+    }
+
+    pub const MEMBER: ChannelRole = ChannelRole::Member;
+    pub const LISTENER: ChannelRole = ChannelRole::Listener;
 
     mod hubs {
         use super::*;
@@ -2726,7 +3305,7 @@ mod tests {
 
             assert_eq!(colors(&harness, cx), [blocked, (s.ring, EDGE)]);
             for node in [Node::Channel(id(5)), Node::Agent(id(2))] {
-                harness.act(|canvas, _, cx| canvas.select(node, cx), cx);
+                harness.act(|canvas, window, cx| canvas.select(node, window, cx), cx);
                 let selected = (s.foreground, EDGE_SELECTED);
                 assert_eq!(colors(&harness, cx), [blocked, selected], "{node:?}");
             }
@@ -2735,7 +3314,10 @@ mod tests {
         #[gpui::test]
         fn should_thin_with_the_cards_but_stay_visible(cx: &mut TestAppContext) {
             let (harness, cx) = joined(cx);
-            harness.act(|canvas, _, cx| canvas.select(Node::Channel(id(5)), cx), cx);
+            harness.act(
+                |canvas, window, cx| canvas.select(Node::Channel(id(5)), window, cx),
+                cx,
+            );
 
             let mut widths = |zoom| {
                 harness.act(|canvas, _, cx| canvas.zoom_to(zoom, cx), cx);

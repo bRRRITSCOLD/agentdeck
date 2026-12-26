@@ -6,7 +6,7 @@ use brrritscold_core_gpui::{ActiveTheme as _, Badge, BadgeVariant, DropdownMenu,
 use brrritscold_core_gpui_tokens::primitive::{font_size, font_weight, space};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
+    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce,
     SharedString, Styled as _, Window, div,
 };
 
@@ -86,6 +86,7 @@ pub struct PaneHeader {
     in_shell: bool,
     actions: Vec<AnyElement>,
     menu: Option<DropdownMenu>,
+    radius: Option<Pixels>,
 }
 
 impl PaneHeader {
@@ -98,6 +99,7 @@ impl PaneHeader {
             in_shell: false,
             actions: Vec::new(),
             menu: None,
+            radius: None,
         }
     }
 
@@ -113,6 +115,12 @@ impl PaneHeader {
     /// otherwise (spec §11).
     pub fn in_shell(mut self, in_shell: bool) -> Self {
         self.in_shell = in_shell;
+        self
+    }
+
+    /// Rounds its top as its pane's corners are; `radius-md` unless told.
+    pub fn radius(mut self, radius: Pixels) -> Self {
+        self.radius = Some(radius);
         self
     }
 
@@ -161,7 +169,7 @@ impl RenderOnce for PaneHeader {
             .items_center()
             .gap(space::S2)
             .px(space::S3)
-            .rounded_t(s.radius_md)
+            .rounded_t(self.radius.unwrap_or(s.radius_md))
             .bg(s.card)
             .child(dot)
             // Penpot `Title`: sm, medium, `foreground`.
