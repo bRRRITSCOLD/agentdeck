@@ -1,6 +1,7 @@
 //! The toasts the app shows, built as a [`Notice`] so a test can read what was shown and press
 //! its action: core-gpui's `Toast` keeps its parts to itself.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use agentdeck_client::ApiError;
@@ -100,13 +101,20 @@ impl Notice {
         if let Some(description) = description {
             toast = toast.description(ToastDescription::new(description));
         }
+        // The toast goes as its action runs: an Undo offered again would undo it twice.
+        let id = Rc::new(Cell::new(None));
         if let Some(action) = action {
-            toast = toast.action(
-                ToastAction::new(action.label.clone())
-                    .on_click(move |_, window, cx| action.run(window, cx)),
-            );
+            let id = id.clone();
+            toast = toast.action(ToastAction::new(action.label.clone()).on_click(
+                move |_, window, cx| {
+                    if let Some(id) = id.take() {
+                        window.close_toast(id, cx);
+                        action.run(window, cx);
+                    }
+                },
+            ));
         }
-        window.push_toast(toast, cx);
+        id.set(Some(window.push_toast(toast, cx)));
     }
 }
 
@@ -143,6 +151,64 @@ pub fn shown(cx: &App) -> Vec<Notice> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod action {
+        use std::time::Duration;
+
+        use brrritscold_core_gpui::Root;
+        use gpui::{
+            AppContext as _, Context, IntoElement, Modifiers, Render, TestAppContext,
+            VisualTestContext, div, point, px,
+        };
+
+        use super::*;
+
+        struct Page;
+
+        impl Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+            }
+        }
+
+        /// Lets a toast slide in or out, then draws.
+        fn settle(cx: &mut VisualTestContext) {
+            for _ in 0..2 {
+                cx.executor().advance_clock(Duration::from_millis(500));
+                cx.run_until_parked();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+            }
+        }
+
+        #[gpui::test]
+        fn should_run_once_and_close_its_toast(cx: &mut TestAppContext) {
+            cx.update(brrritscold_core_gpui::init);
+            let window = cx.add_window(|window, cx| {
+                let page = cx.new(|_| Page);
+                Root::new(page, window, cx)
+            });
+            let cx = VisualTestContext::from_window(*window, cx).into_mut();
+            let undone = Rc::new(Cell::new(0));
+            let undo = NoticeAction::new("Undo", {
+                let undone = undone.clone();
+                move |_, _| undone.set(undone.get() + 1)
+            });
+            let notice = Notice::new("Canvas tidied").action(undo);
+            cx.update(|window, cx| notice.show(window, cx));
+            settle(cx);
+            let toast = cx.debug_bounds("toast").expect("shown");
+
+            // Left of the 32px close button and the 12px gap, inside the 16px padding. A second
+            // click lands before the toast has faded.
+            let at = point(toast.right() - px(16. + 32. + 12. + 20.), toast.center().y);
+            cx.simulate_click(at, Modifiers::none());
+            cx.simulate_click(at, Modifiers::none());
+            settle(cx);
+
+            assert_eq!(undone.get(), 1);
+            assert!(cx.debug_bounds("toast").is_none(), "it still offers Undo");
+        }
+    }
 
     mod message {
         use super::*;
