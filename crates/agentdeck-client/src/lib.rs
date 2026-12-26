@@ -9,6 +9,7 @@
 //! [`workspaces`] makes and edits Workspaces with their Links, [`settings`] names settings
 //! by dotted key, and [`github`] checks the GitHub sign-in again.
 
+pub mod channels;
 pub mod daemon;
 pub mod error;
 pub mod github;

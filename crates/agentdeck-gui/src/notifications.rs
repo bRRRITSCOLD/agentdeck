@@ -9,7 +9,10 @@
 //!   them while a sync runs, and lets them out as one alert per PR once it ends, tagged by the
 //!   PR ([`pr_tag`]), or as one "N PRs changed" when more than 3 PRs changed.
 //!
-//! A muted workspace's panes never alert. A PR alert is muted only when every unarchived
+//! - **Channels:** a channel pausing itself after 20 agent posts in a row (spec §14), once per
+//!   pause.
+//!
+//! A muted workspace's panes and channels never alert. A PR alert is muted only when every unarchived
 //! Workspace linking its Repository is muted; a Repository linked nowhere, or only by archived
 //! Workspaces, always alerts. Only what both reads hold can change, so the first read alerts
 //! nothing.
@@ -20,7 +23,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use agentdeck_client::types::PullRequest;
+use agentdeck_client::types::{Channel, PullRequest};
 use agentdeck_core::{
     AgentState, ChecksState, Linking, PaneId, RepositoryId, ReviewState, WorkspaceId,
     pr_alerts_muted,
@@ -49,6 +52,8 @@ pub enum Target {
         /// The pane.
         pane: PaneId,
     },
+    /// The workspace a paused channel is in.
+    Workspace(WorkspaceId),
     /// The Pull requests view at a PR's row.
     Pr(PrKey),
     /// The Pull requests view, for several PRs at once.
@@ -115,6 +120,27 @@ pub fn pane_alerts(before: &Snapshot, after: &Snapshot) -> Vec<Alert> {
         .filter_map(|pane| {
             let was = before.panes.iter().find(|p| p.pane == pane.pane)?;
             pane_alert(was.state, pane, after)
+        })
+        .collect()
+}
+
+/// The alerts for the channels both reads hold that paused: "#impl is paused" over "20 agent
+/// posts in a row · \<workspace>".
+pub fn channel_alerts(before: &Snapshot, after: &Snapshot) -> Vec<Alert> {
+    let paused = |channel: &&Channel| {
+        let was = before.channels.iter().find(|c| c.id == channel.id);
+        channel.paused && was.is_some_and(|was| !was.paused)
+    };
+    (after.channels.iter().filter(paused))
+        .filter(|channel| !muted(after, channel.workspace_id))
+        .filter_map(|channel| {
+            let workspace = (after.workspaces.iter()).find(|w| w.id == channel.workspace_id)?;
+            Some(Alert {
+                tag: format!("channel:{}", channel.id).into(),
+                title: format!("#{} is paused", channel.name).into(),
+                body: format!("20 agent posts in a row · {}", workspace.name).into(),
+                target: Target::Workspace(workspace.id),
+            })
         })
         .collect()
 }
@@ -458,6 +484,51 @@ mod tests {
             let alerts = pane_alerts(&shell, &with_state(shell.clone(), AgentState::Done));
 
             assert_eq!(alerts, []);
+        }
+    }
+
+    mod channel_alerts {
+        use super::*;
+
+        /// `web` with its channel `impl` (id 5), paused or not.
+        fn with_channel(mut snapshot: Snapshot, paused: bool) -> Snapshot {
+            snapshot.channels = vec![channel(5, id(1), "impl", paused)];
+            snapshot
+        }
+
+        #[test]
+        fn should_say_a_channel_paused_over_why_and_its_workspace() {
+            let alerts = channel_alerts(&with_channel(web(), false), &with_channel(web(), true));
+
+            assert_eq!(
+                alerts,
+                [Alert {
+                    tag: "channel:00000000-0000-7000-8000-000000000005".into(),
+                    title: "#impl is paused".into(),
+                    body: "20 agent posts in a row · web".into(),
+                    target: Target::Workspace(id(1)),
+                }]
+            );
+        }
+
+        #[test]
+        fn should_alert_only_when_it_pauses() {
+            let running = with_channel(web(), false);
+            let paused = with_channel(web(), true);
+
+            assert_eq!(channel_alerts(&paused, &paused), []);
+            assert_eq!(channel_alerts(&paused, &running), []);
+            assert_eq!(channel_alerts(&web(), &paused), [], "first read paused");
+        }
+
+        #[test]
+        fn should_not_alert_for_a_muted_workspace() {
+            let before = with_channel(muted_web(), false);
+
+            assert_eq!(
+                channel_alerts(&before, &with_channel(muted_web(), true)),
+                []
+            );
         }
     }
 

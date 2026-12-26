@@ -33,8 +33,12 @@ pub mod types {
     ///A named place in a Workspace where its agents and the user post (spec §14).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
     pub struct Channel {
+        ///How many agent posts it had in a row since the user last posted or resumed it.
+        pub agent_posts: u32,
         ///When it was made.
         pub created_at: ::std::string::String,
+        ///How many posts it holds.
+        pub held: u32,
         ///The channel's id.
         pub id: agentdeck_core::ChannelId,
         ///When something was last posted to it; null until then.
@@ -44,6 +48,8 @@ pub mod types {
         pub members: ::std::vec::Vec<ChannelMember>,
         ///Its name, without a `#`, unique in its Workspace.
         pub name: ::std::string::String,
+        ///Whether it paused itself after 20 of them (spec §14): it holds the agents' posts until the user resumes it or posts.
+        pub paused: bool,
         ///The Workspace it belongs to.
         pub workspace_id: agentdeck_core::WorkspaceId,
     }
@@ -712,6 +718,8 @@ pub mod types {
     ///What `POST /v1/channels/{id}/messages` answers.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
     pub struct PostedMessage {
+        ///Whether the channel was already paused, so no member gets it until the user resumes it.
+        pub held: bool,
         ///The post, as stored.
         pub message: Message,
     }
@@ -1369,7 +1377,9 @@ pub mod types {
         }
         #[derive(Clone, Debug)]
         pub struct Channel {
+            agent_posts: ::std::result::Result<u32, ::std::string::String>,
             created_at: ::std::result::Result<::std::string::String, ::std::string::String>,
+            held: ::std::result::Result<u32, ::std::string::String>,
             id: ::std::result::Result<agentdeck_core::ChannelId, ::std::string::String>,
             last_post_at: ::std::result::Result<
                 ::std::option::Option<::std::string::String>,
@@ -1378,21 +1388,35 @@ pub mod types {
             members:
                 ::std::result::Result<::std::vec::Vec<super::ChannelMember>, ::std::string::String>,
             name: ::std::result::Result<::std::string::String, ::std::string::String>,
+            paused: ::std::result::Result<bool, ::std::string::String>,
             workspace_id: ::std::result::Result<agentdeck_core::WorkspaceId, ::std::string::String>,
         }
         impl ::std::default::Default for Channel {
             fn default() -> Self {
                 Self {
+                    agent_posts: Err("no value supplied for agent_posts".to_string()),
                     created_at: Err("no value supplied for created_at".to_string()),
+                    held: Err("no value supplied for held".to_string()),
                     id: Err("no value supplied for id".to_string()),
                     last_post_at: Ok(Default::default()),
                     members: Err("no value supplied for members".to_string()),
                     name: Err("no value supplied for name".to_string()),
+                    paused: Err("no value supplied for paused".to_string()),
                     workspace_id: Err("no value supplied for workspace_id".to_string()),
                 }
             }
         }
         impl Channel {
+            pub fn agent_posts<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<u32>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.agent_posts = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for agent_posts: {e}"));
+                self
+            }
             pub fn created_at<T>(mut self, value: T) -> Self
             where
                 T: ::std::convert::TryInto<::std::string::String>,
@@ -1401,6 +1425,16 @@ pub mod types {
                 self.created_at = value
                     .try_into()
                     .map_err(|e| format!("error converting supplied value for created_at: {e}"));
+                self
+            }
+            pub fn held<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<u32>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.held = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for held: {e}"));
                 self
             }
             pub fn id<T>(mut self, value: T) -> Self
@@ -1443,6 +1477,16 @@ pub mod types {
                     .map_err(|e| format!("error converting supplied value for name: {e}"));
                 self
             }
+            pub fn paused<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<bool>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.paused = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for paused: {e}"));
+                self
+            }
             pub fn workspace_id<T>(mut self, value: T) -> Self
             where
                 T: ::std::convert::TryInto<agentdeck_core::WorkspaceId>,
@@ -1460,11 +1504,14 @@ pub mod types {
                 value: Channel,
             ) -> ::std::result::Result<Self, super::error::ConversionError> {
                 Ok(Self {
+                    agent_posts: value.agent_posts?,
                     created_at: value.created_at?,
+                    held: value.held?,
                     id: value.id?,
                     last_post_at: value.last_post_at?,
                     members: value.members?,
                     name: value.name?,
+                    paused: value.paused?,
                     workspace_id: value.workspace_id?,
                 })
             }
@@ -1472,11 +1519,14 @@ pub mod types {
         impl ::std::convert::From<super::Channel> for Channel {
             fn from(value: super::Channel) -> Self {
                 Self {
+                    agent_posts: Ok(value.agent_posts),
                     created_at: Ok(value.created_at),
+                    held: Ok(value.held),
                     id: Ok(value.id),
                     last_post_at: Ok(value.last_post_at),
                     members: Ok(value.members),
                     name: Ok(value.name),
+                    paused: Ok(value.paused),
                     workspace_id: Ok(value.workspace_id),
                 }
             }
@@ -3340,16 +3390,28 @@ pub mod types {
         }
         #[derive(Clone, Debug)]
         pub struct PostedMessage {
+            held: ::std::result::Result<bool, ::std::string::String>,
             message: ::std::result::Result<super::Message, ::std::string::String>,
         }
         impl ::std::default::Default for PostedMessage {
             fn default() -> Self {
                 Self {
+                    held: Err("no value supplied for held".to_string()),
                     message: Err("no value supplied for message".to_string()),
                 }
             }
         }
         impl PostedMessage {
+            pub fn held<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<bool>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.held = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for held: {e}"));
+                self
+            }
             pub fn message<T>(mut self, value: T) -> Self
             where
                 T: ::std::convert::TryInto<super::Message>,
@@ -3367,6 +3429,7 @@ pub mod types {
                 value: PostedMessage,
             ) -> ::std::result::Result<Self, super::error::ConversionError> {
                 Ok(Self {
+                    held: value.held?,
                     message: value.message?,
                 })
             }
@@ -3374,6 +3437,7 @@ pub mod types {
         impl ::std::convert::From<super::PostedMessage> for PostedMessage {
             fn from(value: super::PostedMessage) -> Self {
                 Self {
+                    held: Ok(value.held),
                     message: Ok(value.message),
                 }
             }
@@ -5159,7 +5223,7 @@ impl Client {
     }
     ///Posts to a channel, as the agent in `pane`, or as the user without one. The post is stored
     ///
-    ///before this answers. Refusals: 400 `invalid_message` (blank, or over 16 KiB) and `unknown_pane`; 409 `not_member`, `listen_only`, `no_agent` (a shell that hosts no agent now) and `archived` (the channel's Workspace is).
+    ///before this answers, then typed into each other member's pane once its agent is idle or done. The 20th agent post in a row pauses the channel, which holds the agents' posts after it; the user's resumes it. Refusals: 400 `invalid_message` (blank, or over 16 KiB) and `unknown_pane`; 409 `not_member`, `listen_only`, `no_agent` (a shell that hosts no agent now) and `archived` (the channel's Workspace is).
     ///
     ///Sends a `POST` request to `/v1/channels/{id}/messages`
     ///
@@ -5175,6 +5239,23 @@ impl Client {
     ///```
     pub fn channel_post(&self) -> builder::ChannelPost<'_> {
         builder::ChannelPost::new(self)
+    }
+    ///Resumes a paused channel: the posts it holds go to its members, and its count of agent posts
+    ///
+    ///starts again. Changes nothing when it isn't paused. 409 `archived` when its Workspace is.
+    ///
+    ///Sends a `POST` request to `/v1/channels/{id}/resume`
+    ///
+    ///Arguments:
+    ///- `id`: The entity's id.
+    ///```ignore
+    ///let response = client.channel_resume()
+    ///    .id(id)
+    ///    .send()
+    ///    .await;
+    ///```
+    pub fn channel_resume(&self) -> builder::ChannelResume<'_> {
+        builder::ChannelResume::new(self)
     }
     ///Where the GitHub token comes from, whose it is and what it may do, and whether an OAuth
     ///
@@ -6523,6 +6604,73 @@ pub mod builder {
             let response = result?;
             match response.status().as_u16() {
                 201u16 => ResponseValue::from_response(response).await,
+                400u16..=499u16 => Err(Error::ErrorResponse(
+                    ResponseValue::from_response(response).await?,
+                )),
+                500u16..=599u16 => Err(Error::ErrorResponse(
+                    ResponseValue::from_response(response).await?,
+                )),
+                _ => Err(Error::UnexpectedResponse(response)),
+            }
+        }
+    }
+    ///Builder for [`Client::channel_resume`]
+    ///
+    ///[`Client::channel_resume`]: super::Client::channel_resume
+    #[derive(Debug, Clone)]
+    pub struct ChannelResume<'a> {
+        client: &'a super::Client,
+        id: Result<agentdeck_core::ChannelId, String>,
+    }
+    impl<'a> ChannelResume<'a> {
+        pub fn new(client: &'a super::Client) -> Self {
+            Self {
+                client: client,
+                id: Err("id was not initialized".to_string()),
+            }
+        }
+        pub fn id<V>(mut self, value: V) -> Self
+        where
+            V: std::convert::TryInto<agentdeck_core::ChannelId>,
+        {
+            self.id = value.try_into().map_err(|_| {
+                "conversion to `agentdeck_core :: ChannelId` for id failed".to_string()
+            });
+            self
+        }
+        ///Sends a `POST` request to `/v1/channels/{id}/resume`
+        pub async fn send(self) -> Result<ResponseValue<types::Channel>, Error<types::Error>> {
+            let Self { client, id } = self;
+            let id = id.map_err(Error::InvalidRequest)?;
+            let url = format!(
+                "{}/v1/channels/{}/resume",
+                client.baseurl,
+                encode_path(&id.to_string()),
+            );
+            let mut header_map = ::reqwest::header::HeaderMap::with_capacity(1usize);
+            header_map.append(
+                ::reqwest::header::HeaderName::from_static("api-version"),
+                ::reqwest::header::HeaderValue::from_static(super::Client::api_version()),
+            );
+            #[allow(unused_mut)]
+            let mut request = client
+                .client
+                .post(url)
+                .header(
+                    ::reqwest::header::ACCEPT,
+                    ::reqwest::header::HeaderValue::from_static("application/json"),
+                )
+                .headers(header_map)
+                .build()?;
+            let info = OperationInfo {
+                operation_id: "channel_resume",
+            };
+            client.pre(&mut request, &info).await?;
+            let result = client.exec(request, &info).await;
+            client.post(&result, &info).await?;
+            let response = result?;
+            match response.status().as_u16() {
+                200u16 => ResponseValue::from_response(response).await,
                 400u16..=499u16 => Err(Error::ErrorResponse(
                     ResponseValue::from_response(response).await?,
                 )),

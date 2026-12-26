@@ -8,7 +8,9 @@
 
 use std::collections::HashMap;
 
-use agentdeck_client::types::{PrSyncStatus, PullRequest, Repository, RepositoryLinks, Workspace};
+use agentdeck_client::types::{
+    Channel, PrSyncStatus, PullRequest, Repository, RepositoryLinks, Workspace,
+};
 use agentdeck_core::{Agent, AgentState, PaneId, PrState, RepositoryId, WorkspaceId};
 use chrono::{DateTime, Utc};
 use gpui::SharedString;
@@ -46,6 +48,8 @@ pub struct Snapshot {
     /// Each unarchived Workspace's Suggestions, by name, as the daemon works them out: not
     /// filtered by what was dismissed (spec §11).
     pub suggestions: HashMap<WorkspaceId, Vec<Repository>>,
+    /// Every Workspace's channels (spec §14); none from a daemon without them.
+    pub channels: Vec<Channel>,
 }
 
 /// A row's counts; a zero hides its count.
@@ -269,7 +273,7 @@ impl Snapshot {
 #[cfg(test)]
 pub(crate) mod fixtures {
     use agentdeck_client::types::{
-        PrSyncStatus, PullRequest, Repository, RepositoryLinks, Workspace,
+        Channel, PrSyncStatus, PullRequest, Repository, RepositoryLinks, Workspace,
     };
     use agentdeck_core::{
         AgentState, PaneId, PrRef, PrState, RepositoryId, RepositoryName, WorkspaceId, Yours,
@@ -308,6 +312,21 @@ pub(crate) mod fixtures {
             layout: pane.map(agentdeck_core::Layout::single),
             position,
             title: format!("tab {n}"),
+            workspace_id: workspace,
+        }
+    }
+
+    /// Channel `name` of `workspace`, with no members, paused after 20 agent posts or not.
+    pub fn channel(n: u32, workspace: WorkspaceId, name: &str, paused: bool) -> Channel {
+        Channel {
+            agent_posts: if paused { 20 } else { 0 },
+            created_at: CREATED.into(),
+            held: 0,
+            id: id(n),
+            last_post_at: None,
+            members: Vec::new(),
+            name: name.into(),
+            paused,
             workspace_id: workspace,
         }
     }

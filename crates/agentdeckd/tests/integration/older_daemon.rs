@@ -23,5 +23,7 @@ mod a_route_the_daemon_lacks {
 
         assert_eq!(err.message, OLDER_DAEMON);
         assert_eq!(err.code, None);
+        let channels = agentdeck_client::channels::list(&client).await;
+        assert!(channels.expect("none to give").is_empty());
     }
 }

@@ -6,7 +6,7 @@
 
 use agentdeck_core::{RepositoryId, RepositoryName, WorkspaceId};
 
-use crate::error::OLDER_DAEMON;
+use crate::error::none_if_older;
 use crate::types::{GithubRepositoryList, NewLink, Repository, RepositoryLinks};
 use crate::{ApiError, Client};
 
@@ -14,16 +14,7 @@ use crate::{ApiError, Client};
 /// ones included. A daemon older than the route has none to give, and lists none rather than
 /// failing: the GUI reads the rest of its window as before while its banner offers the restart.
 pub async fn list(client: &Client) -> Result<Vec<RepositoryLinks>, ApiError> {
-    match client.repository_list().send().await {
-        Ok(repositories) => Ok(repositories.into_inner()),
-        Err(err) => match ApiError::from(err) {
-            ApiError {
-                message,
-                code: None,
-            } if message == OLDER_DAEMON => Ok(Vec::new()),
-            err => Err(err),
-        },
-    }
+    none_if_older(client.repository_list().send().await)
 }
 
 /// Workspace `workspace`'s Suggestions (spec §3): the Repositories its Panes work in that it
@@ -34,16 +25,7 @@ pub async fn suggestions(
     client: &Client,
     workspace: WorkspaceId,
 ) -> Result<Vec<Repository>, ApiError> {
-    match client.suggestion_list().id(workspace).send().await {
-        Ok(suggestions) => Ok(suggestions.into_inner()),
-        Err(err) => match ApiError::from(err) {
-            ApiError {
-                message,
-                code: None,
-            } if message == OLDER_DAEMON => Ok(Vec::new()),
-            err => Err(err),
-        },
-    }
+    none_if_older(client.suggestion_list().id(workspace).send().await)
 }
 
 /// The Repository GitHub shows by `name` now (`owner/name` or its URL), as the picker's typed

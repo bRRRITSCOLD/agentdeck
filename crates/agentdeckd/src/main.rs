@@ -11,6 +11,7 @@ mod auth;
 mod config;
 mod daemon;
 mod db;
+mod delivery;
 mod events;
 mod github_auth;
 mod github_list;

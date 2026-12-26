@@ -6,7 +6,7 @@ use agentdeck_core::channel::default_agent_name;
 use agentdeck_core::{Agent, AgentState, PaneId, TabId, WorkspaceId};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-use super::{DbError, new_id, now, opt_text, text};
+use super::{DbError, channels, new_id, now, opt_text, text};
 use crate::model::{NewPane, Pane};
 
 const COLUMNS: &str = "id, tab_id, kind, agent, hosted_agent, argv, cwd, folder, session_id, \
@@ -249,7 +249,8 @@ pub fn set_folder(conn: &Connection, id: PaneId, folder: Option<&str>) -> Result
 }
 
 /// Records the agent a shell pane hosts now, or `None` once it hosts none (spec §7). The first
-/// it hosts names the pane (spec §14).
+/// it hosts names the pane, and each it hosts is sent only what its channels get from now on,
+/// never what waited for the one before it (spec §14).
 pub fn set_hosted_agent(
     conn: &Connection,
     id: PaneId,
@@ -263,6 +264,9 @@ pub fn set_hosted_agent(
         "UPDATE panes SET hosted_agent = ?2, name = COALESCE(name, ?3) WHERE id = ?1",
         params![id.to_string(), agent.map(Agent::as_str), name],
     )?;
+    if agent.is_some() {
+        channels::skip_waiting(conn, id)?;
+    }
     Ok(())
 }
 

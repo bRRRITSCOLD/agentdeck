@@ -556,6 +556,13 @@ pub struct Channel {
     pub name: String,
     /// The agents in it, in the order they joined. The user is in none.
     pub members: Vec<ChannelMember>,
+    /// How many agent posts it had in a row since the user last posted or resumed it.
+    pub agent_posts: u32,
+    /// Whether it paused itself after 20 of them (spec §14): it holds the agents' posts until the
+    /// user resumes it or posts.
+    pub paused: bool,
+    /// How many posts it holds.
+    pub held: u32,
     /// When something was last posted to it; null until then.
     pub last_post_at: Option<String>,
     /// When it was made.
@@ -647,6 +654,8 @@ pub struct NewMessage {
 pub struct PostedMessage {
     /// The post, as stored.
     pub message: Message,
+    /// Whether the channel was already paused, so no member gets it until the user resumes it.
+    pub held: bool,
 }
 
 /// `GET /v1/channels/{id}/messages` query.

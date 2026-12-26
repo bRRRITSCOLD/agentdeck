@@ -156,7 +156,9 @@ pub(crate) async fn channel_member_delete(
 }
 
 /// Posts to a channel, as the agent in `pane`, or as the user without one. The post is stored
-/// before this answers. Refusals: 400 `invalid_message` (blank, or over 16 KiB) and
+/// before this answers, then typed into each other member's pane once its agent is idle or done.
+/// The 20th agent post in a row pauses the channel, which holds the agents' posts after it; the
+/// user's resumes it. Refusals: 400 `invalid_message` (blank, or over 16 KiB) and
 /// `unknown_pane`; 409 `not_member`, `listen_only`, `no_agent` (a shell that hosts no agent
 /// now) and `archived` (the channel's Workspace is).
 #[endpoint { method = POST, path = "/v1/channels/{id}/messages" }]
@@ -170,12 +172,32 @@ pub(crate) async fn channel_post(
     let id = path.into_inner().id;
     let NewMessage { text, pane } = body.into_inner();
     check_text(&text)?;
-    let message = context
+    let posted = context
         .db
         .call(move |c| db::channels::post(c, id, pane, &text))
         .await?;
     context.events.changed(Entity::Channel, id);
-    Ok(HttpResponseCreated(PostedMessage { message }))
+    Ok(HttpResponseCreated(posted))
+}
+
+/// Resumes a paused channel: the posts it holds go to its members, and its count of agent posts
+/// starts again. Changes nothing when it isn't paused. 409 `archived` when its Workspace is.
+#[endpoint { method = POST, path = "/v1/channels/{id}/resume" }]
+pub(crate) async fn channel_resume(
+    rqctx: RequestContext<ApiContext>,
+    _auth: Authorized,
+    path: Path<IdPath<ChannelId>>,
+) -> Result<HttpResponseOk<Channel>, HttpError> {
+    let context = rqctx.context();
+    let id = path.into_inner().id;
+    let (channel, resumed) = context
+        .db
+        .call(move |c| db::channels::resume(c, id))
+        .await?;
+    if resumed {
+        context.events.changed(Entity::Channel, id);
+    }
+    Ok(HttpResponseOk(channel))
 }
 
 /// A post says something, in at most [`POST_MAX`] bytes.
