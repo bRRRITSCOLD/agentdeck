@@ -760,7 +760,7 @@ The canvas is a Workspace's **third side**: its agents as cards on a plane that 
 - The side switch (§11) reads **Canvas**, **Panes**, **Pull requests · N**. It stays in the top bar on every side; Penpot's older breadcrumb goes.
 - Each Workspace remembers its last side, as now (`last_side`: `canvas`). A new Workspace still opens on its Panes, and a pane alert's click still shows the Panes side.
 - `secondary-shift-m` shows the Canvas, and the Panes when it is already showing. `secondary-shift-p` shows the Pull requests, and the Panes when they are, as it does today. The tab and pane shortcuts do nothing on the Canvas.
-- On the Canvas the top bar counts the Workspace's agents that are working and blocked, each left out at 0, and holds a button that opens or closes the detail panel.
+- On the Canvas the top bar counts the Workspace's agents that are working and blocked, each left out at 0, and holds a button that opens or closes the detail panel, disabled while there is nothing for the panel to show (Selecting and focusing).
 - An archived Workspace has no sides (§11), so no canvas. Its saved places are kept.
 
 ### What is on it
@@ -787,7 +787,7 @@ CREATE TABLE canvas_nodes (          -- where the user, or the GUI for them, put
 
 - `GET /v1/workspaces/{id}/canvas` answers `{ nodes: [{ pane | channel, x, y }] }`. `PATCH` takes the same shape and places the nodes it names, all or nothing, leaving the rest. `changed` with entity `canvas` and the Workspace's id follows. Both bump `API_VERSION`.
 - A node with no place gets the free spot nearest the middle of the view, which the GUI saves. A drag saves once, on release. A hosting shell's place stays with its pane, so its card comes back where it was.
-- **Tidy** lays every node out again: each channel's hub with its members around it, unconnected agents in rows below, blocks never overlapping. Its toast offers **Undo**, which puts the old places back.
+- **Tidy**, in the toolbar at the top left after **+ Agent** and **+ Channel**, lays every node out again: each channel's hub with its members around it, unconnected agents in rows below, blocks never overlapping. Its toast offers **Undo**, which puts the old places back.
 - How far each Workspace is panned and zoomed is GUI state (`gui.json`, §11), forgotten with the Workspace.
 
 ### Moving around
@@ -795,7 +795,7 @@ CREATE TABLE canvas_nodes (          -- where the user, or the GUI for them, put
 - The wheel or two fingers pan; `ctrl`-wheel or a pinch zooms about the pointer; dragging empty canvas pans. Zoom runs from 20% to 150%. The controls at the bottom right are −, the level, + and **Fit**, which shows every node; a canvas never seen before opens fitted, at 100% at most.
 - **Under 80% an agent is a card; from 80% it is its live terminal.** Cards and hubs draw at their normal size, so their text stays readable, and shrink only once they would be wider than their node's 600 units.
 - A **minimap** sits under the controls: every node, blocked agents in `destructive`, and the visible area, which can be dragged.
-- Tab moves through the cards and hubs, Enter does what a double-click does, Escape clears the selection.
+- Tab selects the next card or hub, Enter does what a double-click does, Escape clears the selection.
 - **Idle cost:** a canvas where nothing changes draws nothing. Edges, dots and cards outside the view aren't drawn. Nothing on it is animated, and its times change by the minute.
 
 ### Cards
@@ -819,19 +819,28 @@ CREATE TABLE canvas_nodes (          -- where the user, or the GUI for them, put
 
 - Each card has a port on its left and right edge. Dragging from one draws a dashed edge; dropping it on a hub joins as a member, or as a listener with Alt held, which the hub's tooltip says ("Join #review as member"). Dropping it on empty canvas opens **New channel** there, that agent its first member. Escape, or a drop on a card, cancels.
 - **+ Channel** opens the same form with nobody in it: a Name, "Agents post with agentdeck send <name>" and, when dragged from an agent, Member or Listener. A refused name shows under the field.
-- A hub's `…` menu holds **Rename channel** and **Delete channel**, which asks first, since its history goes.
-- A **paused** hub says so, with how many posts it holds and a **Resume** button.
+- A hub's menu, from a right-click or the channel panel's `…`, holds **Rename channel** and **Delete channel**, which asks first, since its history goes.
+- A **paused** hub has a `warning` ring and, hung below it so its size and edges stay as they were, "Paused · 3 held" and a **Resume** button. The pause's notification (§14) opens the Canvas with that hub selected, so the channel panel shows what led to it.
 - **+ Agent** opens the New agent dialog (§11). The agent gets a tab as ever, and the Canvas stays up with its card selected.
 
 ### Selecting and focusing
 
-- A click selects a card; Shift-click adds or removes one. With one selected, the **detail panel** (340px, right) shows its state, name, CLI, folder and branch; its channels, each with its role, member count and **Leave**, and a `+` that lists the others to join, the way in without a drag; and **Send to <name>**, which submits its text with `when: "idle"` (§4) and says "Typed in when <name> is idle".
+- A click selects a card or a hub; Shift-click adds or removes a card. A hub is only ever selected alone. With several cards selected, or nothing, there is no panel.
+- With one card selected, the **detail panel** (340px, right) shows its state, name, CLI, folder and branch; its channels, each with its role, member count and **Leave**, and a `+` that lists the others to join, the way in without a drag; and **Send to <name>**, which submits its text with `when: "idle"` (§4) and says "Typed in when <name> is idle".
+- With a hub selected, the same panel is the **channel panel**, the way to read a channel and post to it:
+  - **Header:** `#` and its name, how many members it has, a `…` with the hub's menu, and close.
+  - **Paused:** "Paused after 20 agent posts in a row", how many posts are held, and **Resume**. Left out while it isn't paused.
+  - **Members:** each agent's state, name and role, with **Remove**; a click on its name selects its card instead. A `+` lists the Workspace's agents that aren't in the channel, to join one as a member. With none in it: "No agents in it yet."
+  - **Posts:** the newest 50 (§14), oldest first and opened at the end, each with its author (**You** for the user), its time and its whole text. Scrolling to the top reads the 50 before. While the channel is paused its newest `held` posts are marked **held**. A new post keeps the list at the end only if it was there. With none: "No posts yet."
+  - **Post to #<name>:** posts as the user, and says "Each agent gets it once it is idle", or "Posting resumes #<name>" while it is paused. A refused post stays in the box.
+  - It reads the channel and its posts when it opens and on each `changed channel` with that id. A double-click on the hub, or Enter, puts the keyboard in the box.
+- In both boxes Enter sends and Shift-Enter starts a new line.
 - **Focus** (a card's expand button, a double-click, or Enter) shows one to three selected agents' live terminals side by side in place of the canvas, blocked ones ringed, with **Back to canvas** in the top bar and, for one agent, its channels. These are full terminals, as on the Panes side: the focused one takes the keyboard and its size becomes the pane's (`primary`, §5). Going back to Panes gives it the split's size again.
 - Focus is a view, not a layout: the tabs don't change and nothing is remembered. With four or more selected it is disabled.
 - **Seen:** a pane counts as seen, for alerts and `done` (§7, §11), while its terminal shows in Focus, or has the keyboard on the canvas. A card alone doesn't count.
 
 ### Testing
 
-- **unit:** the pan and zoom transform and its inverse, hit-testing, edges' ends, free spots, Tidy (no overlaps, the same result twice), which PRs are an agent's, last lines from recorded output; the view over a fake API: which panes get cards, join by drag and by panel, the paused hub, Focus with 1, 3 and 4 selected.
+- **unit:** the pan and zoom transform and its inverse, hit-testing, edges' ends, free spots, Tidy (no overlaps, the same result twice), which PRs are an agent's, last lines from recorded output; the view over a fake API: which panes get cards, join by drag and by panel, the paused hub, the channel panel (which posts read as held, a post, a refused one, older posts), Focus with 1, 3 and 4 selected.
 - **integration:** the `canvas` route, the new pane fields and `activity`, with stub agents.
 - **By hand, each GUI slice:** captures beside Penpot, Dark then Light, and idle CPU with a still canvas of 10 agents.
