@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use agentdeck_core::PaneKind;
 
 use crate::agents::restart::{Restarter, existing_dir, home};
-use crate::agents::resume_argv;
+use crate::agents::{resume_argv, spawn};
 use crate::db::{self, DbError};
 use crate::terminal::env::default_shell;
 use crate::terminal::pane::Launch;
@@ -61,7 +61,7 @@ pub async fn resume_panes(restarter: &Restarter) -> Result<(), DbError> {
         };
         let feed = restarter.events.subscribe();
         let spawned = match agent {
-            Some(agent) => terminals.spawn(pane.id, launch, agent.as_str()),
+            Some(agent) => spawn(terminals, pane.id, launch, agent),
             None => terminals.spawn_shell(pane.id, launch),
         };
         match spawned {

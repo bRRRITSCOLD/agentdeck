@@ -9,11 +9,14 @@
 //! skip = ['^─{3}']                           # rows that are never the line
 //! ```
 
+use std::ops::Range;
+
 use regex::Regex;
 use serde::Deserialize;
 
 use super::AgentState;
 use super::rules::RulesError;
+use crate::channel::HINT_START;
 
 /// The `[line]` table as the file has it. Every key may be left out; without the table, the line
 /// is the screen's last non-blank row.
@@ -72,16 +75,32 @@ impl LineRules {
                 rows = &rows[..at];
             }
         }
-        let own = |row: &&String| {
-            !row.trim().is_empty() && !self.skip.iter().any(|skip| skip.is_match(row))
+        let hint = lowest_hint(rows);
+        let own = |(at, row): &(usize, &String)| {
+            !row.trim().is_empty()
+                && !hint.contains(at)
+                && !self.skip.iter().any(|skip| skip.is_match(row))
         };
-        rows.iter().rfind(own).map(|row| one_spaced(row))
+        (rows.iter().enumerate())
+            .rfind(own)
+            .map(|(_, row)| one_spaced(row))
     }
 
     /// The lowest row the first `question` pattern to match any row matches.
     fn question_in<'a>(&self, rows: &'a [String]) -> Option<&'a String> {
         (self.question.iter()).find_map(|question| rows.iter().rfind(|row| question.is_match(row)))
     }
+}
+
+/// The rows of the lowest hint agentdeck typed under a channel's posts (spec §14), which wraps:
+/// until the agent answers, the line is the post above it.
+fn lowest_hint(rows: &[String]) -> Range<usize> {
+    let starts = |row: &String| row.trim_start().starts_with(HINT_START);
+    let Some(start) = rows.iter().rposition(starts) else {
+        return 0..0;
+    };
+    let end = (rows[start..].iter()).position(|row| row.contains(')'));
+    start..end.map_or(rows.len(), |end| start + end + 1)
 }
 
 /// `row` without the spaces around it, and with one space for each run of them in it: Claude Code
@@ -129,6 +148,32 @@ mod tests {
                 read(&LineRules::default(), AgentState::Idle, &["", " "]),
                 None
             );
+        }
+
+        #[test]
+        fn should_show_the_post_and_not_the_hint_under_it() {
+            let rules = rules(r#"below = ['^❯$']"#);
+            let rows = [
+                "❯ #impl (lead): Ready?",
+                "  (agentdeck channel, where your name is impl-1. Answer there only what is for",
+                "  you or for everyone: agentdeck send impl \"<text>\")",
+                "",
+                "❯",
+            ];
+
+            let line = read(&rules, AgentState::Working, &rows);
+            assert_eq!(line.as_deref(), Some("❯ #impl (lead): Ready?"));
+        }
+
+        #[test]
+        fn should_show_what_the_agent_says_under_the_hint() {
+            let rows = [
+                "(agentdeck channel, where your name is a. …)",
+                "● Posted (4)",
+            ];
+
+            let line = read(&LineRules::default(), AgentState::Idle, &rows);
+            assert_eq!(line.as_deref(), Some("● Posted (4)"));
         }
 
         #[test]

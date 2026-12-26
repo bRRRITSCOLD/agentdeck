@@ -127,8 +127,29 @@ fn log(daemon: &TestDaemon, pane: PaneId) -> PathBuf {
     daemon.root().join("agents").join(pane.to_string())
 }
 
-/// Every argv the pane's stub agent was started with (program name left out), oldest first.
+/// The flag Claude Code is told about channels with, and what follows it.
+const BRIEF_FLAG: &str = "--append-system-prompt";
+
+/// Every argv the pane's stub agent was started with, oldest first: the program's name is left
+/// out, and so is what it was told about channels, which [`briefs`] gives.
 pub fn launches(daemon: &TestDaemon, pane: PaneId) -> Vec<Vec<String>> {
+    let mut launches = whole_launches(daemon, pane);
+    for argv in &mut launches {
+        if let Some(at) = argv.iter().position(|arg| arg == BRIEF_FLAG) {
+            argv.drain(at..at + 2);
+        }
+    }
+    launches
+}
+
+/// What the pane's stub agent was told about channels at each launch, oldest first.
+pub fn briefs(daemon: &TestDaemon, pane: PaneId) -> Vec<Option<String>> {
+    (whole_launches(daemon, pane).into_iter())
+        .map(|argv| argv.into_iter().skip_while(|arg| arg != BRIEF_FLAG).nth(1))
+        .collect()
+}
+
+fn whole_launches(daemon: &TestDaemon, pane: PaneId) -> Vec<Vec<String>> {
     let bytes = std::fs::read(log(daemon, pane).join("argv")).unwrap_or_default();
     argv_records(&String::from_utf8(bytes).expect("UTF-8 argv"))
 }

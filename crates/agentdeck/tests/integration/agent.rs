@@ -413,7 +413,7 @@ mod agent_new {
         let session = text(&pane, "session_id");
         assert_eq!(pane["argv"][0], "claude");
         let argv = started(&env, text(&pane, "id"));
-        assert_eq!(argv, ["--session-id", session]);
+        assert_eq!(argv[..2], ["--session-id", session]);
         let tabs = tabs(&env, &ws);
         assert_eq!(tabs.len(), 1);
         assert_eq!(tabs[0].id.to_string(), text(&pane, "tab_id"));
@@ -457,7 +457,7 @@ mod agent_new {
         let pane = env.json(&["agent", "new", "--ws", "web"]);
 
         let argv = started(&env, text(&pane, "id"));
-        assert_eq!(argv, ["--session-id", text(&pane, "session_id")]);
+        assert_eq!(argv[..2], ["--session-id", text(&pane, "session_id")]);
     }
 
     #[test]

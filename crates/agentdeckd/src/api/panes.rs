@@ -162,7 +162,7 @@ pub(crate) async fn pane_create(
     let launch = Launch::pane(pane.id, workspace, pane.argv.clone(), cwd);
     let codex_sessions = codex::sessions_before(pane.agent, &launch);
     let spawned = match pane.agent {
-        Some(agent) => context.terminals.spawn(pane.id, launch, agent.as_str()),
+        Some(agent) => agents::spawn(&context.terminals, pane.id, launch, agent),
         None => context.terminals.spawn_shell(pane.id, launch),
     };
     if let Err(err) = spawned {

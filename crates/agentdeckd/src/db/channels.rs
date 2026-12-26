@@ -5,6 +5,7 @@ use agentdeck_core::{ChannelId, ChannelRole, PaneId, TabId, WorkspaceId};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::{DbError, exists, new_id, now, opt_text, panes, text, workspaces};
+use crate::agents::brief::hint;
 use crate::model::{Channel, ChannelMember, Message, NewMember, PostedMessage};
 
 /// A channel's columns, but for its members, which [`with_members`] reads.
@@ -396,7 +397,8 @@ pub fn waiting_panes(conn: &Connection) -> Result<Vec<PaneId>, DbError> {
 /// Posts taken for a member, as the one message they are typed as.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Waiting {
-    /// The message: each post starting a line, `#impl (lead): …`, oldest first.
+    /// The message: each post starting a line, `#impl (lead): …`, oldest first, then the
+    /// [`hint`] about them.
     pub text: String,
     /// How many posts it holds.
     pub posts: usize,
@@ -416,7 +418,11 @@ pub struct Moved {
 struct Post {
     id: i64,
     channel: ChannelId,
-    /// The member's place in that channel.
+    /// That channel's name.
+    name: String,
+    /// The member's role in it.
+    role: ChannelRole,
+    /// The member's place in it.
     delivered: i64,
     /// How it is typed.
     line: String,
@@ -428,7 +434,8 @@ pub fn take_waiting(conn: &mut Connection, pane: PaneId) -> Result<Option<Waitin
     let tx = conn.transaction()?;
     let posts = {
         let mut stmt = tx.prepare_cached(&format!(
-            "SELECT m.id, m.channel_id, cm.delivered, c.name, m.author, m.text FROM {WAITING}
+            "SELECT m.id, m.channel_id, cm.delivered, cm.role, c.name, m.author, m.text
+             FROM {WAITING}
              WHERE cm.pane_id = ?1 ORDER BY m.id LIMIT ?2"
         ))?;
         let limit = i64::try_from(BATCH_POSTS).expect("a small number");
@@ -438,15 +445,23 @@ pub fn take_waiting(conn: &mut Connection, pane: PaneId) -> Result<Option<Waitin
             Ok(Post {
                 id: row.get("id")?,
                 channel: text(row, "channel_id")?,
+                role: text(row, "role")?,
                 delivered: row.get("delivered")?,
                 line: format!("#{name} ({author}): {body}"),
+                name,
             })
         })?;
         rows.collect::<rusqlite::Result<Vec<_>>>()?
     };
-    let Some(waiting) = batch(posts) else {
+    if posts.is_empty() {
         return Ok(None);
-    };
+    }
+    let agent: String = tx.query_row(
+        "SELECT name FROM panes WHERE id = ?1",
+        [pane.to_string()],
+        |row| row.get(0),
+    )?;
+    let waiting = batch(&agent, posts);
     for moved in &waiting.moved {
         set_delivered(&tx, pane, moved.channel, moved.from, moved.to)?;
     }
@@ -454,11 +469,13 @@ pub fn take_waiting(conn: &mut Connection, pane: PaneId) -> Result<Option<Waitin
     Ok(Some(waiting))
 }
 
-/// `posts`, oldest first, as one message, less those past [`BATCH_BYTES`].
-fn batch(posts: Vec<Post>) -> Option<Waiting> {
+/// `posts`, oldest first and at least one, as one message to the agent called `agent`, less
+/// those past [`BATCH_BYTES`].
+fn batch(agent: &str, posts: Vec<Post>) -> Waiting {
     let mut lines: Vec<String> = Vec::new();
     let mut bytes = 0;
     let mut moved: Vec<Moved> = Vec::new();
+    let mut channels: Vec<(String, ChannelRole)> = Vec::new();
     for post in posts {
         bytes += post.line.len() + 1;
         if !lines.is_empty() && bytes > BATCH_BYTES {
@@ -467,18 +484,26 @@ fn batch(posts: Vec<Post>) -> Option<Waiting> {
         lines.push(post.line);
         match moved.iter_mut().find(|moved| moved.channel == post.channel) {
             Some(moved) => moved.to = post.id,
-            None => moved.push(Moved {
-                channel: post.channel,
-                from: post.delivered,
-                to: post.id,
-            }),
+            None => {
+                moved.push(Moved {
+                    channel: post.channel,
+                    from: post.delivered,
+                    to: post.id,
+                });
+                channels.push((post.name, post.role));
+            }
         }
     }
-    (!lines.is_empty()).then(|| Waiting {
-        posts: lines.len(),
+    let posts = lines.len();
+    let channels: Vec<_> = (channels.iter())
+        .map(|(name, role)| (name.as_str(), *role))
+        .collect();
+    lines.push(hint(agent, &channels));
+    Waiting {
         text: lines.join("\n"),
+        posts,
         moved,
-    })
+    }
 }
 
 /// Moves `pane`'s place in `channel`, unless it isn't at `from` any more.
@@ -531,14 +556,11 @@ mod tests {
             Post {
                 id,
                 channel: channel(in_channel),
+                name: format!("c{in_channel}"),
+                role: ChannelRole::Member,
                 delivered: 3,
                 line: line.to_owned(),
             }
-        }
-
-        #[test]
-        fn should_be_nothing_without_posts() {
-            assert_eq!(batch(Vec::new()), None);
         }
 
         #[test]
@@ -549,11 +571,15 @@ mod tests {
                 post(9, 1, "#impl (codex): four"),
             ];
 
-            let waiting = batch(posts).expect("a message");
+            let waiting = batch("claude", posts);
 
+            let both = [("c1", ChannelRole::Member), ("c2", ChannelRole::Member)];
             assert_eq!(
                 waiting.text,
-                "#impl (lead): one\ntwo\n#review (user): three\n#impl (codex): four"
+                format!(
+                    "#impl (lead): one\ntwo\n#review (user): three\n#impl (codex): four\n{}",
+                    hint("claude", &both)
+                )
             );
             assert_eq!(waiting.posts, 3);
             let moved = |in_channel, to| Moved {
@@ -569,16 +595,27 @@ mod tests {
             let half = "a".repeat(BATCH_BYTES / 2 - 1);
             let posts = vec![post(4, 1, &half), post(5, 1, &half), post(6, 1, "b")];
 
-            let waiting = batch(posts).expect("a message");
+            let waiting = batch("claude", posts);
 
             assert_eq!((waiting.posts, waiting.moved[0].to), (2, 5));
+        }
+
+        #[test]
+        fn should_hint_only_at_the_channels_of_the_posts_it_holds() {
+            let half = "a".repeat(BATCH_BYTES / 2 - 1);
+            let posts = vec![post(4, 1, &half), post(5, 1, &half), post(6, 2, "b")];
+
+            let waiting = batch("claude", posts);
+
+            let only = hint("claude", &[("c1", ChannelRole::Member)]);
+            assert!(waiting.text.ends_with(&format!("a\n{only}")));
         }
 
         #[test]
         fn should_take_a_first_post_however_long() {
             let long = "a".repeat(BATCH_BYTES + 1);
 
-            let waiting = batch(vec![post(4, 1, &long), post(5, 1, "b")]).expect("a message");
+            let waiting = batch("claude", vec![post(4, 1, &long), post(5, 1, "b")]);
 
             assert_eq!(waiting.posts, 1);
         }

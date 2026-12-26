@@ -15,6 +15,9 @@ pub const USER: &str = "user";
 /// The longest a post may be, in bytes.
 pub const POST_MAX: usize = 16 * 1024;
 
+/// How the hint under the posts typed into an agent starts. It ends at its first `)`.
+pub const HINT_START: &str = "(agentdeck channel";
+
 text_enum! {
     /// What an agent's pane does in a channel (`channel_members.role`).
     #[derive(Default)]

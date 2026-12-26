@@ -47,7 +47,7 @@ mod post {
             .expect("post");
 
         eventually("the post is typed", || async {
-            (typed(&daemon, pane) == "#review (user): Two\nlines\n").then_some(())
+            (typed(&daemon, pane).starts_with("#review (user): Two\nlines\n(")).then_some(())
         })
         .await;
     }
