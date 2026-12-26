@@ -11,11 +11,20 @@ use std::path::{Path, PathBuf};
 /// Each remote's URL by its name, from the `config` file of the git repo holding `folder`.
 /// `None` outside a git repo, or when the file can't be read.
 pub fn remote_urls_of(folder: &Path) -> Option<HashMap<String, String>> {
-    let config = std::fs::read_to_string(config_file(folder)?).ok()?;
+    let config = std::fs::read_to_string(repo_of(folder)?.config).ok()?;
     Some(remote_urls(&config))
 }
-/// The `config` file of the git repo holding `folder`, looking up from it.
-fn config_file(folder: &Path) -> Option<PathBuf> {
+
+/// Where a git repo keeps what is read of it.
+pub struct Repo {
+    /// Its git dir, a worktree's own: it holds the `HEAD` of what is checked out here.
+    pub git_dir: PathBuf,
+    /// Its `config` file, which a worktree shares with the main repo.
+    pub config: PathBuf,
+}
+
+/// The git repo holding `folder`, looking up from it.
+pub fn repo_of(folder: &Path) -> Option<Repo> {
     folder.ancestors().find_map(|dir| {
         let dot_git = dir.join(".git");
         let git_dir = if dot_git.is_dir() {
@@ -28,9 +37,12 @@ fn config_file(folder: &Path) -> Option<PathBuf> {
         // A worktree's git dir names the main repo's, which holds the config, in `commondir`.
         let common = match std::fs::read_to_string(git_dir.join("commondir")) {
             Ok(common) => git_dir.join(common.trim()),
-            Err(_) => git_dir,
+            Err(_) => git_dir.clone(),
         };
-        Some(common.join("config"))
+        Some(Repo {
+            git_dir,
+            config: common.join("config"),
+        })
     })
 }
 

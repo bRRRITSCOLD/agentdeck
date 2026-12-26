@@ -8,6 +8,7 @@
 mod agents;
 mod api;
 mod auth;
+mod checkout;
 mod config;
 mod daemon;
 mod db;

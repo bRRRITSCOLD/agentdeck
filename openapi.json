@@ -64,6 +64,60 @@
         ],
         "type": "object"
       },
+      "Canvas": {
+        "description": "Where things are on a Workspace's canvas (spec §15). A `PATCH` holds the nodes to place.",
+        "properties": {
+          "nodes": {
+            "description": "Its nodes.",
+            "items": {
+              "$ref": "#/components/schemas/CanvasNode"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "nodes"
+        ],
+        "type": "object"
+      },
+      "CanvasNode": {
+        "description": "A card or a hub on the canvas: one of `pane` and `channel`, and its place.",
+        "properties": {
+          "channel": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ChannelId"
+              }
+            ],
+            "description": "The channel the hub is.",
+            "nullable": true
+          },
+          "pane": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PaneId"
+              }
+            ],
+            "description": "The pane whose agent the card is.",
+            "nullable": true
+          },
+          "x": {
+            "description": "How far right of the canvas's origin its place is, in units of a pixel at 100% zoom: a card's top left corner, a hub's middle.",
+            "format": "double",
+            "type": "number"
+          },
+          "y": {
+            "description": "How far below the canvas's origin.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "x",
+          "y"
+        ],
+        "type": "object"
+      },
       "Channel": {
         "description": "A named place in a Workspace where its agents and the user post (spec §14).",
         "properties": {
@@ -865,6 +919,11 @@
       "Pane": {
         "description": "A terminal in a tab, running an agent CLI or a shell.",
         "properties": {
+          "active_at": {
+            "description": "When its agent last printed, by the rule that decides `working` (spec §7): an echo of what the user types and a redraw don't count. Null for a shell hosting no agent.",
+            "nullable": true,
+            "type": "string"
+          },
           "agent": {
             "allOf": [
               {
@@ -880,6 +939,11 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "branch": {
+            "description": "The branch `folder` has checked out; null outside a git repo and on a detached `HEAD`.",
+            "nullable": true,
+            "type": "string"
           },
           "created_at": {
             "description": "When the pane was created.",
@@ -933,10 +997,24 @@
             "description": "The agent a shell pane hosted last, once it has left and the shell is back: which one, and its session when the daemon found it. Null while the pane hosts an agent, before it hosted any, once its shell exits and after a daemon restart (spec §3, §7).",
             "nullable": true
           },
+          "last_line": {
+            "description": "What its agent last wrote, on one row, for its card on the canvas (spec §15): the question while it is `blocked`, else the last row of its screen that isn't its own composer, borders or hints. This, `active_at`, `state_at`, `branch` and `repository` aren't stored: they are null after a daemon restart until the pane prints, and from a daemon before `API_VERSION` 36. Null for a shell hosting no agent.",
+            "nullable": true,
+            "type": "string"
+          },
           "name": {
             "description": "Its agent's name (spec §14), unique in its Workspace: what channels and other agents call it. It stays with the pane until the user changes it; null for a shell that never ran an agent, and from a daemon before `API_VERSION` 34.",
             "nullable": true,
             "type": "string"
+          },
+          "repository": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/RepositoryName"
+              }
+            ],
+            "description": "The `owner/name` of `folder`'s git repo on GitHub, from its `upstream` remote, else its `origin`; null when neither is there.",
+            "nullable": true
           },
           "session_id": {
             "description": "The agent's session id: chosen at launch for `claude`, found after launch for `codex` (null until Codex has written its session file).",
@@ -950,6 +1028,11 @@
               }
             ],
             "description": "The agent state; a shell is `working` while it prints and `unknown` otherwise."
+          },
+          "state_at": {
+            "description": "When `state` last changed.",
+            "nullable": true,
+            "type": "string"
           },
           "tab_id": {
             "allOf": [
@@ -2592,7 +2675,7 @@
         "summary": "Kills a pane's process (SIGHUP, then SIGKILL after 3 s) and deletes the pane. The caller"
       },
       "get": {
-        "description": "The folder is read now: the folder its shell last reported with OSC 7, else its process's working directory, else the one last known. A pane whose folder moved is saved there, and `changed` goes out for it.",
+        "description": "The folder is read now: the folder its shell last reported with OSC 7, else its process's working directory, else the one last known. A pane whose folder moved is saved there, and `changed` goes out for it, as it does when the folder's branch or Repository changed.",
         "operationId": "pane_get",
         "parameters": [
           {
@@ -3392,6 +3475,85 @@
           }
         },
         "summary": "Archives a workspace; its panes and Links are kept. Refused (409 `panes_running`) while"
+      }
+    },
+    "/v1/workspaces/{id}/canvas": {
+      "get": {
+        "operationId": "canvas_get",
+        "parameters": [
+          {
+            "description": "The entity's id.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/WorkspaceId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Canvas"
+                }
+              }
+            },
+            "description": "successful operation"
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Where each card and hub of a Workspace's canvas is. One that was never placed isn't in it."
+      },
+      "patch": {
+        "description": "whole canvas and sends `changed canvas`, but for a request that names none. Refusals: 400 `unknown_pane` and `unknown_channel` for one that isn't the Workspace's, `invalid_node` for one that names both or neither, or is more than 1000000 units out.",
+        "operationId": "canvas_update",
+        "parameters": [
+          {
+            "description": "The entity's id.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/WorkspaceId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Canvas"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Canvas"
+                }
+              }
+            },
+            "description": "successful operation"
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Places the nodes it names, all or nothing, and leaves the rest where they are. Answers the"
       }
     },
     "/v1/workspaces/{id}/channels": {

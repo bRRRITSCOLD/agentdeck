@@ -126,6 +126,17 @@ pub enum ServerMessage {
         /// Its new state.
         state: AgentState,
     },
+    /// The agent in a pane wrote something: its card on the canvas shows it (spec §15). At most
+    /// one a second for each pane. Sent to every client, attached or not. It came with
+    /// `API_VERSION` 36; an older client skips the message.
+    Activity {
+        /// The pane.
+        pane: PaneId,
+        /// Its `last_line` now.
+        line: Option<String>,
+        /// Its `active_at` now.
+        at: Option<String>,
+    },
     /// A pane's process exited. Sent to every client, attached or not.
     Exit {
         /// The pane.
@@ -228,6 +239,10 @@ pub enum Entity {
     /// renamed, or something was posted to it (spec §14). It came with `API_VERSION` 34; an
     /// older client skips the message.
     Channel,
+    /// `/v1/workspaces/{id}/canvas`: a card or a hub of a Workspace's canvas was placed (spec
+    /// §15). Its id is the Workspace's. It came with `API_VERSION` 36; an older client skips the
+    /// message.
+    Canvas,
 }
 
 #[cfg(test)]
@@ -353,6 +368,15 @@ mod tests {
                     json!({"t": "state", "pane": pane(), "state": "working"}),
                 ),
                 (
+                    ServerMessage::Activity {
+                        pane: pane(),
+                        line: Some("● ok".into()),
+                        at: Some("2026-12-25T10:00:00.123456Z".into()),
+                    },
+                    json!({"t": "activity", "pane": pane(), "line": "● ok",
+                           "at": "2026-12-25T10:00:00.123456Z"}),
+                ),
+                (
                     ServerMessage::Exit {
                         pane: pane(),
                         code: Some(0),
@@ -424,6 +448,14 @@ mod tests {
                     },
                     json!({"t": "changed", "entity": "channel",
                            "id": "019a0000-0000-7000-8000-000000000002"}),
+                ),
+                (
+                    ServerMessage::Changed {
+                        entity: Entity::Canvas,
+                        id: "019a0000-0000-7000-8000-000000000001".into(),
+                    },
+                    json!({"t": "changed", "entity": "canvas",
+                           "id": "019a0000-0000-7000-8000-000000000001"}),
                 ),
                 (
                     ServerMessage::Lagged { channel: 3 },

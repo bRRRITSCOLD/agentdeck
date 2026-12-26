@@ -2,8 +2,10 @@
 //! driven through a real `agentdeck-client` (spec §12). Start one with
 //! [`support::TestDaemon::start`].
 
+mod activity;
 mod agents;
 mod auth;
+mod canvas;
 mod channels;
 mod daemon;
 mod folders;

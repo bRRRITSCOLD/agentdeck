@@ -5,8 +5,9 @@
 //! config file, include and `insteadOf` rewrite it applies. When `git` is missing, fails or
 //! takes longer than [`GIT_TIMEOUT`], the repo's own `config` file is read instead
 //! ([`file`](mod@file)).
-//! Nothing is cached: Suggestions are worked out only when something they depend on changes,
-//! and on a read, so a `git` per Pane folder each time costs little and never goes stale.
+//! Nothing is cached here: Suggestions are worked out only when something they depend on changes,
+//! and on a read, so a `git` per Pane folder each time costs little and never goes stale. A
+//! pane's own Repository is read more often, and [`checkout`](crate::checkout) keeps it.
 
 mod file;
 mod git;
@@ -17,6 +18,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use agentdeck_core::RepositoryName;
+
+pub use self::file::repo_of;
 
 /// How long `git remote -v` may take before the repo's `config` file is read instead.
 pub const GIT_TIMEOUT: Duration = Duration::from_secs(2);

@@ -35,6 +35,11 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<Pane> {
         state: text(row, "state")?,
         title: row.get("title")?,
         exit_code: row.get("exit_code")?,
+        last_line: None,
+        active_at: None,
+        state_at: None,
+        branch: None,
+        repository: None,
         created_at: row.get("created_at")?,
     })
 }

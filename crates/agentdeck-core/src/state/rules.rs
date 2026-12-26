@@ -24,6 +24,9 @@
 //! [settle]
 //! min_ms = 400                  # a new state must hold this long before it is published
 //! ```
+//!
+//! A `[line]` table says which row of the screen is the agent's last line
+//! ([`RuleSet::last_line`]).
 
 use std::time::Duration;
 
@@ -32,6 +35,7 @@ use serde::Deserialize;
 use thiserror::Error;
 
 use super::AgentState;
+use super::line::{LineEntry, LineRules};
 use super::osc::{ProgramState, Progress};
 use crate::text_enum::text_enum;
 
@@ -104,6 +108,11 @@ impl LastOutput {
         if in_front {
             self.at = None;
         }
+    }
+
+    /// When the last output that counts came; `None` if none has.
+    pub fn at(&self) -> Option<Duration> {
+        self.at
     }
 
     /// Time from the last output that counts to `now`; `None` if none has.
@@ -189,6 +198,14 @@ pub enum RulesError {
         /// The rule's number.
         rule: usize,
     },
+    /// A pattern of the `[line]` table that doesn't compile.
+    #[error("[line]: invalid {key}: {source}")]
+    Line {
+        /// The key it is under.
+        key: &'static str,
+        /// What the regex compiler said.
+        source: regex::Error,
+    },
 }
 
 /// One agent CLI's rules, parsed and checked.
@@ -198,6 +215,7 @@ pub struct RuleSet {
     process: Vec<String>,
     rules: Vec<Rule>,
     settle: Duration,
+    line: LineRules,
     /// Whether working → idle is a finished turn, which publishes `done`; false for a shell's.
     turns: bool,
 }
@@ -228,6 +246,8 @@ struct RuleFile {
     rules: Vec<RuleEntry>,
     #[serde(default)]
     settle: SettleEntry,
+    #[serde(default)]
+    line: LineEntry,
 }
 
 #[derive(Deserialize)]
@@ -273,6 +293,7 @@ impl RuleSet {
             process: file.process,
             rules,
             settle: Duration::from_millis(file.settle.min_ms),
+            line: LineRules::new(file.line)?,
             turns: true,
         })
     }
@@ -312,6 +333,13 @@ impl RuleSet {
             Some(since) if since < RECENT_OUTPUT => AgentState::Working,
             _ => AgentState::Unknown,
         }
+    }
+
+    /// What the agent, in `state`, last wrote on the screen `rows`, on one row, for its card
+    /// (spec §15): the row holding its question while it is `blocked`, else the last row that
+    /// isn't its own furniture. `None` when there is none.
+    pub fn last_line(&self, state: AgentState, rows: &[String]) -> Option<String> {
+        self.line.read(state, rows)
     }
 
     /// Whether the file's `process` list names `name`.
@@ -535,6 +563,12 @@ min_ms = 400
                     matches!(err, RulesError::RowsWithoutContains { rule: 1 }),
                     "{err}"
                 );
+            }
+
+            #[test]
+            fn should_reject_a_line_pattern_that_does_not_compile() {
+                let err = RuleSet::from_toml("agent = \"x\"\n[line]\nskip = ['(']\n").unwrap_err();
+                assert!(matches!(err, RulesError::Line { key: "skip", .. }), "{err}");
             }
 
             #[test]

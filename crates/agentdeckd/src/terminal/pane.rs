@@ -60,6 +60,8 @@ use super::fanout::{Fanout, Outbox, Outgoing, ResizeDecision, Size, SubscriberId
 use super::tail::{TAIL_CAPACITY, Tail};
 use super::{palette, snapshot};
 use crate::agents::hosted::{HostedRun, SessionHomes, cmdline_resumes};
+use crate::checkout::{self, Checkout};
+use crate::db::{now, stamp};
 use crate::events::Events;
 use crate::model::LastHosted;
 
@@ -175,12 +177,32 @@ pub struct Observed {
     pub hosted: Option<Option<Agent>>,
     /// The pane's current folder, when it moved since it was last read.
     pub folder: Option<PathBuf>,
+    /// Whether the folder was read, so what it has checked out is due too
+    /// ([`Pane::read_checkout`]).
+    pub folder_read: bool,
     /// The agent the shell pane hosted, when it just left.
     pub left: Option<Left>,
 }
 
 /// How often, at most, a pane that keeps printing has its folder read again (spec §6).
 const FOLDER_EVERY: Duration = Duration::from_secs(1);
+
+/// How often, at most, clients are told what a pane's agent writes (spec §15).
+const ACTIVITY_EVERY: Duration = Duration::from_secs(1);
+
+/// What clients were last told a pane's agent wrote.
+#[derive(Default)]
+struct Activity {
+    line: Option<String>,
+    /// When it last printed, on the pane's clock and as clients read it. Kept as told: the pane's
+    /// clock stops while the machine sleeps, so the time can't be worked out later.
+    printed: Option<Duration>,
+    at: Option<String>,
+    /// When clients were told, on the daemon's clock.
+    told_at: Option<Duration>,
+    /// Whether the screen or the state has changed since it was read.
+    due: bool,
+}
 
 /// When `input` reaches the PTY.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -334,6 +356,14 @@ pub struct Status {
     pub hosted: Option<Agent>,
     /// The agent a shell pane hosted last, once it left and its session was looked for.
     pub last_hosted: Option<LastHosted>,
+    /// What its agent last wrote, as clients were last told.
+    pub last_line: Option<String>,
+    /// When its agent last printed, as clients were last told.
+    pub active_at: Option<String>,
+    /// When its state last changed.
+    pub state_at: Option<String>,
+    /// What its folder has checked out, as last read.
+    pub checkout: Checkout,
 }
 
 /// How a pane's process ended, for the daemon to save.
@@ -368,6 +398,8 @@ pub struct Pane {
     stopped: AtomicBool,
     /// Whether its process has been waited for, after which its pid may name another process.
     reaped: AtomicBool,
+    /// Reads what its folder has checked out, one read at a time.
+    checkouts: Mutex<checkout::Reader>,
 }
 
 /// Everything one chunk of output changes, behind [`Pane::live`].
@@ -398,6 +430,12 @@ struct Live {
     folder_due: bool,
     /// When its folder was last read on a tick, on the daemon's clock.
     folder_read_at: Option<Duration>,
+    /// What the folder had checked out when it was last read.
+    checkout: Checkout,
+    /// What clients know of what its agent writes.
+    activity: Activity,
+    /// When the published state last changed.
+    state_at: Option<String>,
 }
 
 /// Hands the `Term`'s events (titles, query answers) back to the pane after each chunk.
@@ -493,6 +531,9 @@ impl Pane {
                 folder: launch.cwd.clone(),
                 folder_due: false,
                 folder_read_at: None,
+                checkout: Checkout::default(),
+                activity: Activity::default(),
+                state_at: None,
             }),
             master: Mutex::new(pair.master),
             input,
@@ -501,6 +542,7 @@ impl Pane {
             started: Instant::now(),
             stopped: AtomicBool::new(false),
             reaped: AtomicBool::new(false),
+            checkouts: Mutex::default(),
         });
 
         let thread = |role: &str| std::thread::Builder::new().name(format!("pane-{role}-{id}"));
@@ -600,6 +642,7 @@ impl Pane {
         live.tail.push(bytes);
         live.osc.feed(bytes);
         live.folder_due = true;
+        live.activity.due = true;
         live.parser.advance(&mut live.term, bytes);
         live.last_output.printed(self.started.elapsed());
         live.fanout.output(bytes);
@@ -650,15 +693,13 @@ impl Pane {
             hosting.hosted = None;
             hosting.run = None;
             hosting.last = None;
+            live.activity = Activity::default();
         }
         let Some(state) = live.tracker.exit() else {
             return;
         };
         live.exit_code = code;
-        self.events.publish(ServerMessage::State {
-            pane: self.id,
-            state,
-        });
+        self.publish(&mut live, state);
         self.events.publish(ServerMessage::Exit {
             pane: self.id,
             code,
@@ -674,10 +715,11 @@ impl Pane {
         let leader = self.master().process_group_leader();
         let foreground = leader.and_then(foreground);
         let mut live = self.live();
-        let mut observed = Observed {
-            folder: self.folder_on_tick(&mut live, now),
-            ..Observed::default()
-        };
+        let mut observed = Observed::default();
+        if self.folder_due(&mut live, now) {
+            observed.folder_read = true;
+            observed.folder = self.moved(&mut live, true);
+        }
         if live.hosting.is_some()
             && let Some(leader) = leader
         {
@@ -701,13 +743,17 @@ impl Pane {
             program_state: live.osc.program_state(),
             since_output: live.last_output.since(self.started.elapsed()),
         };
-        let Some(state) = live.tracker.observe(&observation, now) else {
-            return observed;
-        };
-        self.events.publish(ServerMessage::State {
-            pane: self.id,
-            state,
-        });
+        if let Some(state) = live.tracker.observe(&observation, now) {
+            self.settled(&mut live, state);
+            observed.state = Some((state, live.title.clone()));
+        }
+        self.tell_activity(&mut live, &observation.rows, now);
+        observed
+    }
+
+    /// Publishes `state`, which has just settled, and types the input that waited for it.
+    fn settled(&self, live: &mut Live, state: AgentState) {
+        self.publish(live, state);
         if !When::Idle.accepts(state) {
             live.posted_at = None;
         }
@@ -719,22 +765,76 @@ impl Pane {
             .partition(|queued| queued.when.accepts(state));
         live.queued = waiting;
         for queued in ready {
-            self.typed(&mut live, queued);
+            self.typed(live, queued);
         }
-        observed.state = Some((state, live.title.clone()));
-        observed
     }
 
-    /// Reads the folder again on a tick at `now` if the pane printed since the last read, at
-    /// most once every [`FOLDER_EVERY`]; returns it when it moved.
-    fn folder_on_tick(&self, live: &mut Live, now: Duration) -> Option<PathBuf> {
+    /// Tells every client the pane's `state`, new as of now.
+    fn publish(&self, live: &mut Live, state: AgentState) {
+        live.state_at = Some(now());
+        live.activity.due = true;
+        self.events.publish(ServerMessage::State {
+            pane: self.id,
+            state,
+        });
+    }
+
+    /// Tells every client what the pane's agent last wrote and when, if the screen `rows` show
+    /// it changed: at most once every [`ACTIVITY_EVERY`], the last change always, and nothing for
+    /// a shell hosting no agent or once the process has exited.
+    fn tell_activity(&self, live: &mut Live, rows: &[String], now: Duration) {
+        let agent = (live.hosting.as_ref()).is_none_or(|hosting| hosting.hosted.is_some());
+        let rested =
+            (live.activity.told_at).is_none_or(|at| now.saturating_sub(at) >= ACTIVITY_EVERY);
+        if !live.activity.due || !rested || !agent || live.tracker.state() == AgentState::Exited {
+            return;
+        }
+        live.activity.due = false;
+        let line = live.tracker.last_line(rows);
+        let printed = live.last_output.at();
+        if line == live.activity.line && printed == live.activity.printed {
+            return;
+        }
+        let since = live.last_output.since(self.started.elapsed());
+        live.activity = Activity {
+            line,
+            printed,
+            at: since.map(|since| stamp(chrono::Utc::now() - since)),
+            told_at: Some(now),
+            due: false,
+        };
+        self.events.publish(ServerMessage::Activity {
+            pane: self.id,
+            line: live.activity.line.clone(),
+            at: live.activity.at.clone(),
+        });
+    }
+
+    /// Whether to read the folder again on a tick at `now`: when the pane printed since the last
+    /// read, at most once every [`FOLDER_EVERY`]. It counts as read from here.
+    fn folder_due(&self, live: &mut Live, now: Duration) -> bool {
         let rested = (live.folder_read_at).is_none_or(|at| now.saturating_sub(at) >= FOLDER_EVERY);
         if !live.folder_due || !rested {
-            return None;
+            return false;
         }
         live.folder_due = false;
         live.folder_read_at = Some(now);
-        self.moved(live, true)
+        true
+    }
+
+    /// Reads what the pane's last known folder has checked out (spec §15) and returns whether
+    /// that changed. It may wait for `git`, so call it where blocking is fine.
+    pub fn read_checkout(&self) -> bool {
+        let mut reader = self
+            .checkouts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let folder = self.folder();
+        let checkout = reader.read(&folder);
+        let mut live = self.live();
+        let changed = live.checkout != checkout;
+        live.checkout = checkout;
+        changed
     }
 
     /// Reads the pane's current folder now (spec §6) and returns it when it moved since it was
@@ -806,13 +906,11 @@ impl Pane {
         live.queued.clear();
         live.draft.clear();
         live.posted_at = None;
+        live.activity = Activity::default();
         // A typed resume redraws its session before its first prompt, as a launched one does.
         let resumes = hosted.is_some_and(|agent| cmdline_resumes(agent, &foreground.args));
         if let Some(state) = live.tracker.switch_rules(rules, resumes) {
-            self.events.publish(ServerMessage::State {
-                pane: self.id,
-                state,
-            });
+            self.publish(live, state);
         }
         Some((hosted, left))
     }
@@ -1030,6 +1128,10 @@ impl Pane {
                 .hosting
                 .as_ref()
                 .and_then(|hosting| hosting.last.clone()),
+            last_line: live.activity.line.clone(),
+            active_at: live.activity.at.clone(),
+            state_at: live.state_at.clone(),
+            checkout: live.checkout.clone(),
         }
     }
 

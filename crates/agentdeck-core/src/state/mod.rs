@@ -6,6 +6,7 @@
 //!   `exited`.
 //! - [`osc`]: reads OSC 9;4 and OSC 7501 out of raw output for the observation, and OSC 7.
 //! - [`hosted`]: which agent, if any, a shell pane's foreground process is.
+//! - `line`: which row of the screen is the agent's last line ([`RuleSet::last_line`]).
 //! - `screen` (feature `screen`): reads an `alacritty_terminal` screen into the observation's
 //!   rows.
 
@@ -13,6 +14,7 @@ use crate::text_enum::text_enum;
 
 mod embedded;
 pub mod hosted;
+mod line;
 pub mod osc;
 pub mod rules;
 #[cfg(any(test, feature = "screen"))]
