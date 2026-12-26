@@ -544,6 +544,7 @@ pub(crate) mod fixtures {
             last_hosted: None,
             id: id(n),
             kind: PaneKind::Shell,
+            name: None,
             session_id: None,
             state: AgentState::Idle,
             tab_id: tab,

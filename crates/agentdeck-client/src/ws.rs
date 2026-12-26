@@ -9,7 +9,7 @@
 //! the daemon sees it fall behind and sends `lagged` (spec §5, backpressure).
 
 use agentdeck_core::DaemonInfo;
-use agentdeck_core::ws::{Channel, ClientMessage, ServerMessage, frame, parse_frame};
+use agentdeck_core::ws::{ClientMessage, ServerMessage, StreamId, frame, parse_frame};
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -24,7 +24,7 @@ pub enum Event {
     /// A text frame.
     Message(ServerMessage),
     /// A binary frame: a snapshot or live output on `channel`.
-    Output(Channel, Vec<u8>),
+    Output(StreamId, Vec<u8>),
     /// The connection ended; the reason, when there was one. No event follows it.
     Closed(Option<String>),
 }
@@ -51,7 +51,7 @@ pub enum Outgoing {
     /// A text frame.
     Message(ClientMessage),
     /// PTY input on a channel.
-    Input(Channel, Vec<u8>),
+    Input(StreamId, Vec<u8>),
 }
 
 /// Sends to the daemon. Cheap to clone; the socket closes once every clone and the
@@ -66,7 +66,7 @@ impl Sender {
     }
 
     /// Sends `bytes` as PTY input on `channel`.
-    pub fn input(&self, channel: Channel, bytes: &[u8]) -> Result<(), Closed> {
+    pub fn input(&self, channel: StreamId, bytes: &[u8]) -> Result<(), Closed> {
         self.0
             .send(Outgoing::Input(channel, bytes.to_vec()))
             .map_err(|_| Closed)

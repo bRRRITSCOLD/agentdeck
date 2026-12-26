@@ -2,7 +2,7 @@
 //! migration, and a database from before the domain reset, one with a `tasks` table, is moved
 //! aside with its WAL and SHM files so the daemon starts empty. A database from the first
 //! migration loses its Workspaces' folder columns and keeps the rest; one from the second keeps
-//! its PRs, each as one you authored.
+//! its PRs, each as one you authored; one from the third names its agents.
 
 use std::path::{Path, PathBuf};
 
@@ -84,7 +84,10 @@ mod fresh_start {
         assert_eq!(
             tables(&daemon.data_dir().join("agentdeck.db")),
             [
+                "channel_members",
+                "channels",
                 "links",
+                "messages",
                 "panes",
                 "pr_sync",
                 "pull_requests",
@@ -258,6 +261,77 @@ mod why_yours {
         assert_eq!(prs.len(), 1);
         assert_eq!(prs[0].yours, [Yours::Authored]);
         assert!(!prs[0].finished);
+    }
+}
+
+/// Writes a database under `root` as the third migration left it, before agents had names: two
+/// Workspaces, `web` with two Claude Code panes, an `other` agent and a shell, `api` with one
+/// Claude Code pane. Every pane has exited, so none is resumed.
+fn third_migration_db(root: &Path) -> PathBuf {
+    let path = second_migration_db(root);
+    let conn = Connection::open(&path).expect("opening the database");
+    conn.execute_batch(include_str!(
+        "../../src/db/migrations/0003_why_a_pull_request_is_yours.sql"
+    ))
+    .expect("the third migration");
+    conn.execute_batch(
+        r#"INSERT INTO workspaces (id, slug, name, created_at)
+             VALUES ('0190a1b2-c3d4-7e5f-8a9b-000000000002', 'api', 'API',
+                     '2026-11-02T00:00:00.000000Z');
+           INSERT INTO tabs (id, workspace_id, title, position, layout) VALUES
+             ('0190a1b2-c3d4-7e5f-8a9b-000000000011', '0190a1b2-c3d4-7e5f-8a9b-000000000001',
+              'web', 0, 'null'),
+             ('0190a1b2-c3d4-7e5f-8a9b-000000000012', '0190a1b2-c3d4-7e5f-8a9b-000000000002',
+              'api', 0, 'null');
+           INSERT INTO panes (id, tab_id, kind, agent, argv, cwd, state, created_at) VALUES
+             ('0190a1b2-c3d4-7e5f-8a9b-000000000021', '0190a1b2-c3d4-7e5f-8a9b-000000000011',
+              'agent', 'claude', '["claude"]', '/', 'exited', '2026-11-03T00:00:02.000000Z'),
+             ('0190a1b2-c3d4-7e5f-8a9b-000000000022', '0190a1b2-c3d4-7e5f-8a9b-000000000011',
+              'agent', 'claude', '["claude"]', '/', 'exited', '2026-11-03T00:00:01.000000Z'),
+             ('0190a1b2-c3d4-7e5f-8a9b-000000000023', '0190a1b2-c3d4-7e5f-8a9b-000000000011',
+              'agent', 'other', '["aider"]', '/', 'exited', '2026-11-03T00:00:03.000000Z'),
+             ('0190a1b2-c3d4-7e5f-8a9b-000000000024', '0190a1b2-c3d4-7e5f-8a9b-000000000011',
+              'shell', NULL, '["sh"]', '/', 'exited', '2026-11-03T00:00:04.000000Z'),
+             ('0190a1b2-c3d4-7e5f-8a9b-000000000025', '0190a1b2-c3d4-7e5f-8a9b-000000000012',
+              'agent', 'claude', '["claude"]', '/', 'exited', '2026-11-03T00:00:05.000000Z');
+           PRAGMA user_version = 3;"#,
+    )
+    .expect("panes with no names");
+    path
+}
+
+mod agent_names {
+    use super::*;
+
+    #[tokio::test]
+    async fn should_name_each_agent_pane_by_workspace_oldest_first() {
+        let dirs = tempfile::tempdir().expect("a temp dir");
+        third_migration_db(dirs.path());
+
+        let daemon = TestDaemon::start_in(dirs).await;
+
+        let mut names = Vec::new();
+        for pane in 21..=25 {
+            let id = format!("0190a1b2-c3d4-7e5f-8a9b-0000000000{pane}");
+            let pane = (daemon.client.pane_get())
+                .id(id.parse::<agentdeck_core::PaneId>().expect("a pane id"))
+                .send()
+                .await
+                .expect("read the pane")
+                .into_inner();
+            names.push(pane.name);
+        }
+        assert_eq!(
+            names,
+            [
+                Some("claude-2"),
+                Some("claude"),
+                Some("agent"),
+                None,
+                Some("claude")
+            ]
+            .map(|name| name.map(str::to_owned))
+        );
     }
 }
 

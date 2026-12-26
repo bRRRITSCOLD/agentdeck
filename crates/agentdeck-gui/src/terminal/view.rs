@@ -36,7 +36,7 @@ use std::path::PathBuf;
 
 use agentdeck_client::ws;
 use agentdeck_core::PaneId;
-use agentdeck_core::ws::{Channel, ClientMessage, ServerMessage};
+use agentdeck_core::ws::{ClientMessage, ServerMessage, StreamId};
 use brrritscold_core_gpui::ActiveTheme as _;
 use brrritscold_core_gpui_tokens::primitive::space;
 use gpui::prelude::FluentBuilder as _;
@@ -119,7 +119,7 @@ pub struct TerminalView {
     /// The pane's current folder as the daemon last read it (its `folder`): what relative
     /// paths resolve against while the shell reports none with OSC 7.
     folder: PathBuf,
-    channel: Channel,
+    channel: StreamId,
     sender: ws::Sender,
     attachment: Attachment,
     /// Where the grid was last laid out, and the grid that fits.
@@ -1198,7 +1198,7 @@ mod tests {
         }
     }
 
-    fn attach(pane: u32, channel: Channel) -> Outgoing {
+    fn attach(pane: u32, channel: StreamId) -> Outgoing {
         Outgoing::Message(ClientMessage::Attach {
             pane: id(pane),
             channel,

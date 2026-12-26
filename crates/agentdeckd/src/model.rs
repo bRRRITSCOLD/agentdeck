@@ -2,8 +2,8 @@
 //! tree are `agentdeck-core`'s, so the client shares them.
 
 use agentdeck_core::{
-    Agent, AgentState, ChecksState, Layout, PaneId, PaneKind, PrRef, PrState, RepositoryId,
-    RepositoryName, ReviewState, TabId, WorkspaceId, Yours,
+    Agent, AgentState, ChannelId, ChannelRole, ChecksState, Layout, PaneId, PaneKind, PrRef,
+    PrState, RepositoryId, RepositoryName, ReviewState, TabId, WorkspaceId, Yours,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -461,6 +461,10 @@ pub struct Pane {
     pub id: PaneId,
     /// The tab it belongs to.
     pub tab_id: TabId,
+    /// Its agent's name (spec §14), unique in its Workspace: what channels and other agents call
+    /// it. It stays with the pane until the user changes it; null for a shell that never ran an
+    /// agent, and from a daemon before `API_VERSION` 34.
+    pub name: Option<String>,
     /// An agent or a shell.
     pub kind: PaneKind,
     /// Which agent, for agent panes.
@@ -528,6 +532,130 @@ pub struct NewPane {
     pub argv: Option<Vec<String>>,
     /// The absolute working directory, which must exist.
     pub cwd: String,
+    /// What to call an agent pane's agent: 1 to 32 of a-z, 0-9 and -, starting with a letter or
+    /// a digit, unique in the Workspace and not `user`. Named after its agent when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// `PATCH /v1/panes/{id}`.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct PanePatch {
+    /// The agent's new name, as `POST /v1/panes` takes one.
+    pub name: String,
+}
+
+/// A named place in a Workspace where its agents and the user post (spec §14).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Channel {
+    /// The channel's id.
+    pub id: ChannelId,
+    /// The Workspace it belongs to.
+    pub workspace_id: WorkspaceId,
+    /// Its name, without a `#`, unique in its Workspace.
+    pub name: String,
+    /// The agents in it, in the order they joined. The user is in none.
+    pub members: Vec<ChannelMember>,
+    /// When something was last posted to it; null until then.
+    pub last_post_at: Option<String>,
+    /// When it was made.
+    pub created_at: String,
+}
+
+/// An agent in a channel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ChannelMember {
+    /// The agent's pane.
+    pub pane: PaneId,
+    /// The agent's name.
+    pub name: String,
+    /// Whether it posts or only listens.
+    pub role: ChannelRole,
+}
+
+/// `GET /v1/channels` filters.
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+pub struct ChannelFilter {
+    /// Only this Workspace's channels.
+    pub workspace: Option<WorkspaceId>,
+}
+
+/// `POST /v1/workspaces/{id}/channels`.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct NewChannel {
+    /// Its name, without a `#`: 1 to 32 of a-z, 0-9 and -, starting with a letter or a digit.
+    pub name: String,
+    /// The agents to join to it. None when absent.
+    #[serde(default)]
+    pub members: Vec<NewMember>,
+}
+
+/// An agent to join to a new channel.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct NewMember {
+    /// The agent's pane.
+    pub pane: PaneId,
+    /// `member` when absent.
+    #[serde(default)]
+    pub role: ChannelRole,
+}
+
+/// `PATCH /v1/channels/{id}`.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct ChannelPatch {
+    /// Its new name, as `POST /v1/workspaces/{id}/channels` takes one.
+    pub name: String,
+}
+
+/// `PUT /v1/channels/{id}/members/{pane}`.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct MemberRole {
+    /// `member` when absent.
+    #[serde(default)]
+    pub role: ChannelRole,
+}
+
+/// Something posted to a channel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Message {
+    /// A number: a later post's is higher.
+    pub id: i64,
+    /// The channel it was posted to.
+    pub channel_id: ChannelId,
+    /// The pane whose agent posted it; null for the user's, and once the pane is gone.
+    pub pane: Option<PaneId>,
+    /// The agent's name when it posted, or `user`.
+    pub author: String,
+    /// What was posted.
+    pub text: String,
+    /// When it was posted.
+    pub created_at: String,
+}
+
+/// `POST /v1/channels/{id}/messages`.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct NewMessage {
+    /// What to post: up to 16 KiB, not blank.
+    pub text: String,
+    /// The posting agent's pane; absent for the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane: Option<PaneId>,
+}
+
+/// What `POST /v1/channels/{id}/messages` answers.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct PostedMessage {
+    /// The post, as stored.
+    pub message: Message,
+}
+
+/// `GET /v1/channels/{id}/messages` query.
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+pub struct MessagePage {
+    /// Only messages older than this one.
+    pub before: Option<i64>,
+    /// At most this many of the newest: 50 when absent, 200 at most.
+    pub limit: Option<u32>,
 }
 
 /// What `POST /v1/panes/{id}/respawn` runs in an exited pane.

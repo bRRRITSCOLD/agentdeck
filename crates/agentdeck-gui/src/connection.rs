@@ -12,7 +12,7 @@ use std::sync::Arc;
 use agentdeck_client::daemon;
 use agentdeck_client::ws::{self, Socket};
 use agentdeck_core::DaemonInfo;
-use agentdeck_core::ws::{Channel, ServerMessage};
+use agentdeck_core::ws::{ServerMessage, StreamId};
 use gpui::{App, Context, EventEmitter, SharedString, Task};
 
 use crate::api::Api;
@@ -98,7 +98,7 @@ pub enum DaemonEvent {
     /// A text frame.
     Message(ServerMessage),
     /// Terminal bytes on a channel.
-    Output(Channel, Vec<u8>),
+    Output(StreamId, Vec<u8>),
 }
 
 /// The connection to the daemon.
@@ -113,7 +113,7 @@ pub struct Connection {
     /// [`Connection::restart`].
     task: Option<Task<()>>,
     /// The last channel handed out on this socket.
-    last_channel: Channel,
+    last_channel: StreamId,
 }
 
 impl EventEmitter<DaemonEvent> for Connection {}
@@ -148,7 +148,7 @@ impl Connection {
     }
 
     /// A channel number no attachment on this socket has used yet.
-    pub fn open_channel(&mut self) -> Channel {
+    pub fn open_channel(&mut self) -> StreamId {
         self.last_channel += 1;
         self.last_channel
     }

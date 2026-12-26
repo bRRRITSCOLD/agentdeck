@@ -4,6 +4,7 @@
 //! bearer token gets 401 before anything else about it is looked at. An expected domain
 //! failure is its own status with an `error_code`; see [`client_error`].
 
+mod channels;
 mod github;
 mod health;
 mod panes;
@@ -17,6 +18,7 @@ mod ws;
 use std::any::Any;
 use std::time::Instant;
 
+use agentdeck_core::channel::InvalidName;
 use async_trait::async_trait;
 use dropshot::{
     ApiDescription, ApiEndpointBodyContentType, ClientErrorStatusCode, ErrorStatusCode,
@@ -81,6 +83,15 @@ pub fn api() -> ApiDescription<ApiContext> {
         api.register(tabs::tab_create),
         api.register(tabs::tab_update),
         api.register(tabs::tab_delete),
+        api.register(channels::channel_list),
+        api.register(channels::channel_create),
+        api.register(channels::channel_get),
+        api.register(channels::channel_update),
+        api.register(channels::channel_delete),
+        api.register(channels::channel_member_put),
+        api.register(channels::channel_member_delete),
+        api.register(channels::channel_post),
+        api.register(channels::channel_messages),
         api.register(prs::pr_list),
         api.register(prs::prs_sync),
         api.register(prs::prs_status),
@@ -104,6 +115,7 @@ pub fn api() -> ApiDescription<ApiContext> {
         api.register(settings::settings_update),
         api.register(panes::pane_create),
         api.register(panes::pane_get),
+        api.register(panes::pane_update),
         api.register(panes::pane_delete),
         api.register(panes::pane_respawn),
         api.register(panes::pane_stop),
@@ -187,6 +199,15 @@ pub(crate) fn client_error(
     HttpError::for_client_error(Some(code.to_owned()), status, message)
 }
 
+/// The 400 for a name a channel or an agent can't have.
+pub(crate) fn invalid_name(err: InvalidName) -> HttpError {
+    client_error(
+        ClientErrorStatusCode::BAD_REQUEST,
+        "invalid_name",
+        err.to_string(),
+    )
+}
+
 /// A 5xx with a `code` and a message the client shows: a third party or a system service
 /// failed.
 pub(crate) fn server_error(status: ErrorStatusCode, code: &str, message: String) -> HttpError {
@@ -241,7 +262,7 @@ mod tests {
         /// `openapi.json`'s fingerprint when [`agentdeck_core::API_VERSION`] was last set,
         /// and that version. Clients tell an older daemon by its API version, so a route or
         /// field added without a bump would go unnoticed: they would call it and get a 404.
-        const FINGERPRINT_AT_API_VERSION: (u64, u32) = (0xd3ea_fc7f_3809_e85d, 33);
+        const FINGERPRINT_AT_API_VERSION: (u64, u32) = (0xc06f_7875_9046_3015, 34);
 
         /// FNV-1a: stable across Rust releases, unlike `DefaultHasher`.
         fn fingerprint(text: &str) -> u64 {

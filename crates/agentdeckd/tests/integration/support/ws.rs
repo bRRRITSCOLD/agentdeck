@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use agentdeck_core::PaneId;
 use agentdeck_core::state::screen;
-use agentdeck_core::ws::{Channel, ClientMessage, ServerMessage, frame, parse_frame};
+use agentdeck_core::ws::{ClientMessage, ServerMessage, StreamId, frame, parse_frame};
 use alacritty_terminal::Term;
 use alacritty_terminal::event::VoidListener;
 use alacritty_terminal::grid::Dimensions;
@@ -28,7 +28,7 @@ pub enum Frame {
     /// A text frame.
     Message(ServerMessage),
     /// A binary frame.
-    Bytes(Channel, Vec<u8>),
+    Bytes(StreamId, Vec<u8>),
 }
 
 /// The socket under a [`Ws`]: `connect_async`'s, or a plain TCP stream.
@@ -92,7 +92,7 @@ impl Ws {
     }
 
     /// Types `bytes` on `channel`.
-    pub async fn type_bytes(&mut self, channel: Channel, bytes: &[u8]) {
+    pub async fn type_bytes(&mut self, channel: StreamId, bytes: &[u8]) {
         self.socket
             .send(Message::binary(frame(channel, bytes)))
             .await
@@ -156,7 +156,7 @@ impl Ws {
     }
 
     /// Attaches `pane` on `channel` and renders its snapshot.
-    pub async fn attach(&mut self, pane: PaneId, channel: Channel) -> Screen {
+    pub async fn attach(&mut self, pane: PaneId, channel: StreamId) -> Screen {
         self.send(ClientMessage::Attach { pane, channel }).await;
         let (cols, rows) = self
             .until(|frame| match frame {
@@ -181,13 +181,13 @@ impl Ws {
 
 /// One channel's terminal, as a client renders it.
 pub struct Screen {
-    channel: Channel,
+    channel: StreamId,
     term: Term<VoidListener>,
     parser: Processor<StdSyncHandler>,
 }
 
 impl Screen {
-    fn new(channel: Channel, cols: u16, rows: u16) -> Screen {
+    fn new(channel: StreamId, cols: u16, rows: u16) -> Screen {
         Screen {
             channel,
             term: Term::new(

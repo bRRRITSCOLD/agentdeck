@@ -43,7 +43,7 @@ use agentdeck_core::state::osc::file_uri;
 use agentdeck_core::state::{
     Foreground, LastOutput, Observation, OscScanner, RuleSet, StateTracker, hosted_agent, screen,
 };
-use agentdeck_core::ws::{Channel, RESET_MODES, ServerMessage};
+use agentdeck_core::ws::{RESET_MODES, ServerMessage, StreamId};
 use agentdeck_core::{Agent, AgentState, PaneId, WorkspaceId};
 use alacritty_terminal::Term;
 use alacritty_terminal::event::{Event, EventListener};
@@ -877,7 +877,7 @@ impl Pane {
 
     /// Attaches a client: queues `attached` and the snapshot, then subscribes it to live
     /// output, all under the pane's lock.
-    pub fn attach(&self, subscriber: SubscriberId, channel: Channel, outbox: Outbox) {
+    pub fn attach(&self, subscriber: SubscriberId, channel: StreamId, outbox: Outbox) {
         let mut live = self.live();
         let mut snapshot = snapshot::encode(&mut live.term);
         snapshot::report_cwd(&mut snapshot, live.osc.reported_cwd());

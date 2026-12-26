@@ -279,6 +279,7 @@ mod respawn {
             .client
             .pane_create()
             .body(NewPane {
+                name: None,
                 tab_id: tab,
                 kind: PaneKind::Shell,
                 agent: None,

@@ -96,14 +96,22 @@ pub(crate) async fn tab_delete(
     path: Path<IdPath<TabId>>,
 ) -> Result<HttpResponseDeleted, HttpError> {
     let id = path.into_inner().id;
-    rqctx
+    // Its panes leave the channels they were in.
+    let left = rqctx
         .context()
         .db
-        .call(move |c| db::tabs::delete(c, id))
+        .call(move |c| {
+            let channels = db::channels::of_tab(c, id)?;
+            db::tabs::delete(c, id)?;
+            Ok(channels)
+        })
         .await?;
     // Its panes went with it: stop their processes.
     rqctx.context().terminals.reap().await?;
     rqctx.context().events.changed(Entity::Tab, id);
+    for channel in left {
+        rqctx.context().events.changed(Entity::Channel, channel);
+    }
     Ok(HttpResponseDeleted())
 }
 

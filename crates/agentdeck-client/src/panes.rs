@@ -138,6 +138,7 @@ pub async fn launch_agent(
             argv: None,
             cwd,
             kind: PaneKind::Agent,
+            name: None,
             tab_id: tab,
         })
         .send()
@@ -256,6 +257,7 @@ async fn spawn_shell(client: &Client, tab: TabId, cwd: String) -> Result<Pane, P
             argv: None,
             cwd,
             kind: PaneKind::Shell,
+            name: None,
             tab_id: tab,
         })
         .send()

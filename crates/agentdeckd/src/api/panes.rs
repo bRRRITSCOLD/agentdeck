@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 use std::path::{Path as FsPath, PathBuf};
 
+use agentdeck_core::channel::check_agent_name;
 use agentdeck_core::ws::Entity;
 use agentdeck_core::{Agent, AgentState, PaneId, PaneKind};
 use dropshot::{
@@ -11,12 +12,12 @@ use dropshot::{
     Query, RequestContext, TypedBody, endpoint,
 };
 
-use super::{ApiContext, Authorized, IdPath, client_error};
+use super::{ApiContext, Authorized, IdPath, client_error, invalid_name};
 use crate::agents::restart::{self, Respawn, RestartError, Restarter};
 use crate::agents::{self, codex};
 use crate::db;
 use crate::model::{
-    InputAccepted, InputWhen, NewPane, Pane, PaneInput, PaneRespawn, PaneRun, TailQuery,
+    InputAccepted, InputWhen, NewPane, Pane, PaneInput, PanePatch, PaneRespawn, PaneRun, TailQuery,
 };
 use crate::terminal::env::default_shell;
 use crate::terminal::pane::{Launch, NothingToStop, SpawnError, When};
@@ -32,6 +33,7 @@ enum Command {
 }
 
 /// Checks a new pane's kind, agent and argv against each other:
+/// - only an agent pane takes a `name`, its agent's;
 /// - a shell names no agent, and runs `argv`, else the daemon's `$SHELL`, else `/bin/sh`;
 /// - an agent pane names its agent;
 /// - an `other` agent runs `argv`, which it must have;
@@ -58,6 +60,9 @@ fn command(new: &NewPane) -> Result<Command, HttpError> {
             Ok(Command::Given(argv.clone()))
         }
     };
+    if new.kind == PaneKind::Shell && new.name.is_some() {
+        return Err(unsupported("a shell pane has no agent to name"));
+    }
     match (new.kind, new.agent, &new.argv) {
         (PaneKind::Shell, Some(_), _) => Err(unsupported("a shell pane has no agent")),
         (PaneKind::Shell, None, Some(argv)) => given(argv),
@@ -119,6 +124,9 @@ fn with_live_status(context: &ApiContext, mut pane: Pane) -> Pane {
 /// AGENTS.md, and work reaches it by pasting or `input`. Claude Code starts on a session id
 /// agentdeck chooses; a Codex pane's is found once Codex writes its session file, and
 /// `session_id` is set then.
+///
+/// An agent pane's `name` is its agent's: 400 `invalid_name`, 409 `name_taken` when another in
+/// the Workspace has it. Without one it is named after its agent (`claude`, `claude-2`, …).
 #[endpoint { method = POST, path = "/v1/panes" }]
 pub(crate) async fn pane_create(
     rqctx: RequestContext<ApiContext>,
@@ -128,6 +136,9 @@ pub(crate) async fn pane_create(
     let context = rqctx.context();
     let new = body.into_inner();
     let command = command(&new)?;
+    if let Some(name) = &new.name {
+        check_agent_name(name).map_err(invalid_name)?;
+    }
     let cwd = check_cwd(&new.cwd)?;
     let (pane, workspace) = context
         .db
@@ -289,6 +300,34 @@ pub(crate) async fn pane_respawn(
     Ok(HttpResponseOk(with_live_status(context, pane)))
 }
 
+/// Renames the pane's agent (spec §14). 400 `invalid_name`, 409 `name_taken` when another in the
+/// Workspace has the name, 409 `no_agent` for a shell that never ran an agent. Sends `changed`
+/// for the pane, then for each channel it is in.
+#[endpoint { method = PATCH, path = "/v1/panes/{id}" }]
+pub(crate) async fn pane_update(
+    rqctx: RequestContext<ApiContext>,
+    _auth: Authorized,
+    path: Path<IdPath<PaneId>>,
+    body: TypedBody<PanePatch>,
+) -> Result<HttpResponseOk<Pane>, HttpError> {
+    let context = rqctx.context();
+    let id = path.into_inner().id;
+    let name = body.into_inner().name;
+    check_agent_name(&name).map_err(invalid_name)?;
+    let (pane, channels) = context
+        .db
+        .call(move |c| {
+            let pane = db::panes::rename(c, id, &name)?;
+            Ok((pane, db::channels::of_pane(c, id)?))
+        })
+        .await?;
+    context.events.changed(Entity::Pane, id);
+    for channel in channels {
+        context.events.changed(Entity::Channel, channel);
+    }
+    Ok(HttpResponseOk(with_live_status(context, pane)))
+}
+
 /// Kills a pane's process (SIGHUP, then SIGKILL after 3 s) and deletes the pane. The caller
 /// takes it out of the tab's layout.
 #[endpoint { method = DELETE, path = "/v1/panes/{id}" }]
@@ -299,9 +338,20 @@ pub(crate) async fn pane_delete(
 ) -> Result<HttpResponseDeleted, HttpError> {
     let context = rqctx.context();
     let id = path.into_inner().id;
-    context.db.call(move |c| db::panes::delete(c, id)).await?;
+    // It leaves the channels it was in.
+    let left = context
+        .db
+        .call(move |c| {
+            let channels = db::channels::of_pane(c, id)?;
+            db::panes::delete(c, id)?;
+            Ok(channels)
+        })
+        .await?;
     context.terminals.kill(id);
     context.events.changed(Entity::Pane, id);
+    for channel in left {
+        context.events.changed(Entity::Channel, channel);
+    }
     Ok(HttpResponseDeleted())
 }
 
@@ -330,11 +380,7 @@ pub(crate) async fn pane_stop(
             context.db.call(move |c| db::panes::get(c, id)).await?;
             Err(exited(id))
         }
-        Err(NothingToStop::NoAgent) => Err(client_error(
-            ClientErrorStatusCode::CONFLICT,
-            "no_agent",
-            format!("pane {id} is a shell hosting no agent: there is no agent to stop"),
-        )),
+        Err(NothingToStop::NoAgent) => Err(db::panes::no_agent(id).into()),
     }
 }
 
@@ -398,6 +444,7 @@ mod tests {
 
         fn new(kind: PaneKind, agent: Option<Agent>, argv: Option<&[&str]>) -> NewPane {
             NewPane {
+                name: None,
                 tab_id: uuid::Uuid::now_v7().into(),
                 kind,
                 agent,

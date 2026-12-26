@@ -474,6 +474,7 @@ mod tests {
                     last_hosted: None,
                     id: id.parse().unwrap(),
                     kind,
+                    name: None,
                     session_id: None,
                     state: AgentState::Idle,
                     tab_id: "0190a1b2-c3d4-7e5f-8a9b-000000000030".parse().unwrap(),

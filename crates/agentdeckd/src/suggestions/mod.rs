@@ -326,7 +326,8 @@ impl Due {
                 | Entity::Settings
                 | Entity::PullRequest
                 | Entity::Suggestions
-                | Entity::GithubRepositories => {}
+                | Entity::GithubRepositories
+                | Entity::Channel => {}
             },
             ServerMessage::GithubAuth { .. } => self.all = true,
             _ => {}

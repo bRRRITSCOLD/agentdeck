@@ -1,13 +1,14 @@
 //! The WebSocket protocol on `/v1/ws` (spec §5), shared by the daemon and its clients.
 //!
-//! - **Binary frames** carry terminal bytes behind a channel id: [`frame`] builds one,
+//! - **Binary frames** carry terminal bytes behind a [`StreamId`]: [`frame`] builds one,
 //!   [`parse_frame`] splits one. Client → daemon is PTY input; daemon → client is a snapshot
 //!   or live output.
 //! - **Text frames** are JSON tagged with `t`: [`ClientMessage`] one way, [`ServerMessage`]
 //!   the other.
 //!
-//! A channel is a number the client picks when it attaches to a pane; every message about
-//! that attachment carries it.
+//! A terminal stream is a number the client picks when it attaches to a pane; every message
+//! about that attachment carries it, in a field called `channel`. It has nothing to do with
+//! the channels agents post to (spec §14).
 
 use serde::{Deserialize, Serialize};
 
@@ -15,10 +16,10 @@ use crate::id::PaneId;
 use crate::state::AgentState;
 
 /// A client's number for one attachment, chosen in [`ClientMessage::Attach`].
-pub type Channel = u32;
+pub type StreamId = u32;
 
 /// The bytes of a binary frame: the channel as a big-endian `u32`, then `bytes`.
-pub fn frame(channel: Channel, bytes: &[u8]) -> Vec<u8> {
+pub fn frame(channel: StreamId, bytes: &[u8]) -> Vec<u8> {
     let mut frame = Vec::with_capacity(4 + bytes.len());
     frame.extend_from_slice(&channel.to_be_bytes());
     frame.extend_from_slice(bytes);
@@ -27,9 +28,9 @@ pub fn frame(channel: Channel, bytes: &[u8]) -> Vec<u8> {
 
 /// Splits a binary frame into its channel and bytes; `None` when it is shorter than the
 /// 4-byte channel id.
-pub fn parse_frame(frame: &[u8]) -> Option<(Channel, &[u8])> {
+pub fn parse_frame(frame: &[u8]) -> Option<(StreamId, &[u8])> {
     let (channel, bytes) = frame.split_first_chunk::<4>()?;
-    Some((Channel::from_be_bytes(*channel), bytes))
+    Some((StreamId::from_be_bytes(*channel), bytes))
 }
 
 /// What the daemon writes into a pane's terminal, and sends on its channels as output, once
@@ -56,18 +57,18 @@ pub enum ClientMessage {
         /// The pane to attach.
         pane: PaneId,
         /// The client's number for this attachment.
-        channel: Channel,
+        channel: StreamId,
     },
     /// Stop receiving output on `channel`. The pane keeps running.
     Detach {
         /// The attachment to end.
-        channel: Channel,
+        channel: StreamId,
     },
     /// Resize the pane on `channel`. Only the pane's primary client is obeyed; any other
     /// gets [`ServerMessage::Resize`] back with the size the pane keeps.
     Resize {
         /// The attachment.
-        channel: Channel,
+        channel: StreamId,
         /// Columns.
         cols: u16,
         /// Rows.
@@ -77,7 +78,7 @@ pub enum ClientMessage {
     /// if any, is applied.
     Primary {
         /// The attachment.
-        channel: Channel,
+        channel: StreamId,
     },
 }
 
@@ -89,7 +90,7 @@ pub enum ServerMessage {
     /// the client feeds into a fresh `Term` of `cols` × `rows`.
     Attached {
         /// The attachment.
-        channel: Channel,
+        channel: StreamId,
         /// The attached pane.
         pane: PaneId,
         /// The pane's columns.
@@ -105,7 +106,7 @@ pub enum ServerMessage {
     /// size.
     Resize {
         /// The attachment.
-        channel: Channel,
+        channel: StreamId,
         /// Columns.
         cols: u16,
         /// Rows.
@@ -114,7 +115,7 @@ pub enum ServerMessage {
     /// The pane on `channel` set its title.
     Title {
         /// The attachment.
-        channel: Channel,
+        channel: StreamId,
         /// The new title.
         title: String,
     },
@@ -154,7 +155,7 @@ pub enum ServerMessage {
     /// again for a fresh snapshot.
     Lagged {
         /// The attachment.
-        channel: Channel,
+        channel: StreamId,
     },
     /// The connection fell behind on the daemon-wide events and missed some: read every
     /// entity it shows again over REST. Sent to that client only.
@@ -162,7 +163,7 @@ pub enum ServerMessage {
     /// A client message couldn't be acted on.
     Error {
         /// The attachment it was about, if any.
-        channel: Option<Channel>,
+        channel: Option<StreamId>,
         /// Machine-readable: `not_found` (no such pane), `not_attached` (no such channel),
         /// `invalid_message` (not a message this protocol knows).
         code: String,
@@ -223,6 +224,10 @@ pub enum Entity {
     /// Its id is always `list`. It came with `API_VERSION` 27; an older client skips the
     /// message.
     GithubRepositories,
+    /// `/v1/channels/{id}`: a channel was made, renamed or deleted, a member joined, left or was
+    /// renamed, or something was posted to it (spec §14). It came with `API_VERSION` 34; an
+    /// older client skips the message.
+    Channel,
 }
 
 #[cfg(test)]
@@ -411,6 +416,14 @@ mod tests {
                         id: "list".into(),
                     },
                     json!({"t": "changed", "entity": "github_repositories", "id": "list"}),
+                ),
+                (
+                    ServerMessage::Changed {
+                        entity: Entity::Channel,
+                        id: "019a0000-0000-7000-8000-000000000002".into(),
+                    },
+                    json!({"t": "changed", "entity": "channel",
+                           "id": "019a0000-0000-7000-8000-000000000002"}),
                 ),
                 (
                     ServerMessage::Lagged { channel: 3 },

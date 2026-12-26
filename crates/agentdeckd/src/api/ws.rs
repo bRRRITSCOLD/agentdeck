@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use agentdeck_core::ws::{Channel, ClientMessage, ServerMessage, frame, parse_frame};
+use agentdeck_core::ws::{ClientMessage, ServerMessage, StreamId, frame, parse_frame};
 use dropshot::{RequestContext, WebsocketEndpointResult, WebsocketUpgrade, endpoint};
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::{broadcast, mpsc};
@@ -55,7 +55,7 @@ pub(crate) async fn ws(
 /// One connection's attachments.
 struct Session {
     terminals: Terminals,
-    attached: HashMap<Channel, (Arc<Pane>, SubscriberId)>,
+    attached: HashMap<StreamId, (Arc<Pane>, SubscriberId)>,
 }
 
 impl Session {
@@ -186,7 +186,7 @@ impl Session {
     }
 
     /// Ends the attachment on `channel`; false when there was none.
-    fn detach(&mut self, channel: Channel) -> bool {
+    fn detach(&mut self, channel: StreamId) -> bool {
         match self.attached.remove(&channel) {
             Some((pane, subscriber)) => {
                 pane.detach(subscriber);
@@ -224,7 +224,7 @@ fn json(message: &ServerMessage) -> String {
     serde_json::to_string(message).expect("a server message always serializes")
 }
 
-fn error(channel: Option<Channel>, code: &str, message: String) -> ServerMessage {
+fn error(channel: Option<StreamId>, code: &str, message: String) -> ServerMessage {
     ServerMessage::Error {
         channel,
         code: code.to_owned(),
@@ -232,7 +232,7 @@ fn error(channel: Option<Channel>, code: &str, message: String) -> ServerMessage
     }
 }
 
-fn not_attached(channel: Channel) -> ServerMessage {
+fn not_attached(channel: StreamId) -> ServerMessage {
     error(
         Some(channel),
         "not_attached",

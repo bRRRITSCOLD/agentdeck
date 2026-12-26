@@ -475,6 +475,7 @@ pub fn shell_pane_in(env: &TestEnv, workspace: &Value, tab: &str, script: &str) 
                     .expect("a UTF-8 path")
                     .into(),
                 kind: PaneKind::Shell,
+                name: None,
                 tab_id: tab.id,
             })
             .send()

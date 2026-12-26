@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 
+use agentdeck_core::channel::default_agent_name;
 use agentdeck_core::{Agent, AgentState, PaneId, TabId, WorkspaceId};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -9,7 +10,7 @@ use super::{DbError, new_id, now, opt_text, text};
 use crate::model::{NewPane, Pane};
 
 const COLUMNS: &str = "id, tab_id, kind, agent, hosted_agent, argv, cwd, folder, session_id, \
-                       state, title, exit_code, created_at";
+                       state, title, exit_code, created_at, name";
 
 fn from_row(row: &Row<'_>) -> rusqlite::Result<Pane> {
     let argv: String = row.get("argv")?;
@@ -21,6 +22,7 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<Pane> {
     let folder: Option<String> = row.get("folder")?;
     Ok(Pane {
         id: text(row, "id")?,
+        name: row.get("name")?,
         tab_id: text(row, "tab_id")?,
         kind: text(row, "kind")?,
         agent: opt_text(row, "agent")?,
@@ -83,8 +85,66 @@ pub fn workspace_of_tab(conn: &Connection, id: TabId) -> Result<Option<Workspace
         .optional()?)
 }
 
+/// The `no_agent` refusal for shell pane `id`, which hosts no agent.
+pub fn no_agent(id: PaneId) -> DbError {
+    DbError::Conflict {
+        code: "no_agent",
+        message: format!("pane {id} is a shell hosting no agent"),
+    }
+}
+
+/// Whether an agent of `workspace` is called `name` (spec §14).
+fn name_taken(conn: &Connection, workspace: WorkspaceId, name: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM panes p JOIN tabs t ON t.id = p.tab_id
+                        WHERE t.workspace_id = ?1 AND p.name = ?2)",
+        [workspace.to_string(), name.to_owned()],
+        |row| row.get(0),
+    )
+}
+
+/// `name_taken` when an agent of `workspace` is called `name`.
+fn check_free(conn: &Connection, workspace: WorkspaceId, name: &str) -> Result<(), DbError> {
+    if name_taken(conn, workspace, name)? {
+        return Err(DbError::Conflict {
+            code: "name_taken",
+            message: format!("this workspace already has an agent called {name}"),
+        });
+    }
+    Ok(())
+}
+
+/// The name a pane of `workspace` gets when `agent` first runs in it.
+fn free_name(conn: &Connection, workspace: WorkspaceId, agent: Agent) -> Result<String, DbError> {
+    let mut stmt = conn.prepare(
+        "SELECT p.name FROM panes p JOIN tabs t ON t.id = p.tab_id
+         WHERE t.workspace_id = ?1 AND p.name IS NOT NULL",
+    )?;
+    let taken = stmt
+        .query_map([workspace.to_string()], |row| row.get(0))?
+        .collect::<rusqlite::Result<HashSet<String>>>()?;
+    Ok(default_agent_name(agent, |name| taken.contains(name)))
+}
+
+/// Renames pane `id`'s agent; `no_agent` for a shell that never ran one. Its own name changes
+/// nothing.
+pub fn rename(conn: &Connection, id: PaneId, name: &str) -> Result<Pane, DbError> {
+    let pane = get(conn, id)?;
+    match pane.name.as_deref() {
+        None => return Err(no_agent(id)),
+        Some(current) if current == name => return Ok(pane),
+        Some(_) => check_free(conn, workspace_of(conn, id)?, name)?,
+    }
+    conn.execute(
+        "UPDATE panes SET name = ?2 WHERE id = ?1",
+        params![id.to_string(), name],
+    )?;
+    get(conn, id)
+}
+
 /// Adds a pane to its tab, before its process starts: `argv` is what will be launched and
-/// `session_id` the agent session it starts on. Returns it with the workspace its tab is in.
+/// `session_id` the agent session it starts on. An agent pane gets the name asked for, else
+/// one after its agent. Returns it with the workspace its tab is in.
 pub fn create(
     conn: &Connection,
     new: &NewPane,
@@ -92,10 +152,18 @@ pub fn create(
     session_id: Option<&str>,
 ) -> Result<(Pane, WorkspaceId), DbError> {
     let workspace = workspace_for(conn, new)?;
+    let name = match (&new.name, new.agent) {
+        (Some(name), _) => {
+            check_free(conn, workspace, name)?;
+            Some(name.clone())
+        }
+        (None, Some(agent)) => Some(free_name(conn, workspace, agent)?),
+        (None, None) => None,
+    };
     let id: PaneId = new_id();
     conn.execute(
-        "INSERT INTO panes (id, tab_id, kind, agent, argv, cwd, session_id, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        "INSERT INTO panes (id, tab_id, kind, agent, argv, cwd, session_id, created_at, name)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
             id.to_string(),
             new.tab_id.to_string(),
@@ -105,6 +173,7 @@ pub fn create(
             new.cwd,
             session_id,
             now(),
+            name,
         ],
     )?;
     Ok((get(conn, id)?, workspace))
@@ -179,15 +248,20 @@ pub fn set_folder(conn: &Connection, id: PaneId, folder: Option<&str>) -> Result
     Ok(())
 }
 
-/// Records the agent a shell pane hosts now, or `None` once it hosts none (spec §7).
+/// Records the agent a shell pane hosts now, or `None` once it hosts none (spec §7). The first
+/// it hosts names the pane (spec §14).
 pub fn set_hosted_agent(
     conn: &Connection,
     id: PaneId,
     agent: Option<Agent>,
 ) -> Result<(), DbError> {
+    let name = match agent {
+        Some(agent) => Some(free_name(conn, workspace_of(conn, id)?, agent)?),
+        None => None,
+    };
     conn.execute(
-        "UPDATE panes SET hosted_agent = ?2 WHERE id = ?1",
-        params![id.to_string(), agent.map(Agent::as_str)],
+        "UPDATE panes SET hosted_agent = ?2, name = COALESCE(name, ?3) WHERE id = ?1",
+        params![id.to_string(), agent.map(Agent::as_str), name],
     )?;
     Ok(())
 }

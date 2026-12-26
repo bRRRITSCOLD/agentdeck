@@ -73,6 +73,7 @@ async fn spawn(client: &Client, tab: TabId, dir: &Path, argv: &[&str]) -> Pane {
     client
         .pane_create()
         .body(NewPane {
+            name: None,
             tab_id: tab,
             kind: PaneKind::Shell,
             agent: None,
