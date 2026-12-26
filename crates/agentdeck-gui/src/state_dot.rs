@@ -3,7 +3,9 @@
 //! `OctagonX`) tells them apart, so colour is never the only signal.
 
 use agentdeck_core::AgentState;
-use brrritscold_core_gpui::{StateDot, StateDotState};
+use brrritscold_core_gpui::{ActiveTheme as _, Icon, IconName, StateDot, StateDotState};
+use brrritscold_core_gpui_tokens::primitive::space;
+use gpui::{AnyElement, App, IntoElement as _, ParentElement as _, Styled as _, div};
 
 /// The mark for `state`; `exit_code` tells a failed exit from a clean one.
 pub fn of(state: AgentState, exit_code: Option<i64>) -> StateDotState {
@@ -25,6 +27,36 @@ pub fn of(state: AgentState, exit_code: Option<i64>) -> StateDotState {
 /// of a core in a focused window, above the 1.5% the app allows itself (spec §11).
 pub fn mark(state: StateDotState) -> StateDot {
     StateDot::new(state).spin(false)
+}
+
+/// [`mark`] at `scale` of its size, 1 or less: core-gpui's `StateDot` has one size, so a smaller
+/// one is drawn here as it draws it.
+pub fn scaled(state: StateDotState, scale: f32, cx: &App) -> AnyElement {
+    if scale >= 1. {
+        return mark(state).into_any_element();
+    }
+    let s = cx.theme().semantic();
+    let (icon, color) = match state {
+        StateDotState::Working => (Some(IconName::LoaderCircle), s.info),
+        StateDotState::Blocked => (None, s.destructive),
+        StateDotState::Done => (Some(IconName::CircleCheck), s.success),
+        StateDotState::Idle => (None, s.muted_foreground),
+        StateDotState::Unknown => (Some(IconName::Circle), s.muted_foreground),
+        StateDotState::Exited => (Some(IconName::X), s.muted_foreground),
+        StateDotState::ExitedError => (Some(IconName::OctagonX), s.destructive),
+    };
+    let mark = div()
+        .flex_none()
+        .size(space::S4 * scale)
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_color(color);
+    match icon {
+        Some(icon) => mark.child(Icon::new(icon).size(space::S4 * scale)),
+        None => mark.child(div().size(space::S2 * scale).rounded_full().bg(color)),
+    }
+    .into_any_element()
 }
 
 #[cfg(test)]

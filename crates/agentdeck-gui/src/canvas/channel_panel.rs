@@ -213,10 +213,9 @@ impl ChannelPanel {
         panel::header(
             Icon::new(IconName::Hash).size(space::S4),
             self.channel.name.clone().into(),
-            panel::members(self.channel.members.len()),
+            panel::note_text(panel::members(self.channel.members.len()), cx),
             menu,
             cx.listener(|_, _, _, cx| cx.emit(PanelEvent::Close)),
-            cx,
         )
     }
 

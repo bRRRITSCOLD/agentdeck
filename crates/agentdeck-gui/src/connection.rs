@@ -147,6 +147,11 @@ impl Connection {
             .is_some_and(|daemon| self.binary_replaced || daemon.predates_client())
     }
 
+    /// Whether the daemon reached can mark an agent as an orchestrator (spec §16).
+    pub fn marks_orchestrators(&self) -> bool {
+        (self.daemon.as_ref()).is_some_and(DaemonInfo::marks_orchestrators)
+    }
+
     /// A channel number no attachment on this socket has used yet.
     pub fn open_channel(&mut self) -> StreamId {
         self.last_channel += 1;

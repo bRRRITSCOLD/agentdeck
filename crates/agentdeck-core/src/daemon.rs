@@ -15,6 +15,9 @@ use serde::{Deserialize, Serialize};
 /// `0` is every daemon from before it existed, whose `daemon.json` has no `api_version`.
 pub const API_VERSION: u32 = 38;
 
+/// The first [`API_VERSION`] whose daemon marks agents as orchestrators (spec §16).
+const ORCHESTRATORS: u32 = 38;
+
 /// What `$XDG_RUNTIME_DIR/agentdeck/daemon.json` holds. The daemon writes it once it serves;
 /// the GUI and the CLI read it to reach the daemon.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,6 +47,11 @@ impl DaemonInfo {
         self.api_version < API_VERSION
     }
 
+    /// Whether the daemon can mark an agent as an orchestrator (spec §16).
+    pub fn marks_orchestrators(&self) -> bool {
+        self.api_version >= ORCHESTRATORS
+    }
+
     /// `ws://127.0.0.1:<port>/v1/ws`, the daemon's WebSocket (spec §5).
     pub fn ws_url(&self) -> String {
         format!("ws://127.0.0.1:{}/v1/ws", self.port)
@@ -63,18 +71,29 @@ mod tests {
         }
     }
 
-    mod predates_client {
+    fn info(api_version: u32) -> DaemonInfo {
+        DaemonInfo {
+            port: 1,
+            token: String::new(),
+            pid: 1,
+            version: String::new(),
+            api_version,
+        }
+    }
+
+    mod marks_orchestrators {
         use super::*;
 
-        fn info(api_version: u32) -> DaemonInfo {
-            DaemonInfo {
-                port: 1,
-                token: String::new(),
-                pid: 1,
-                version: String::new(),
-                api_version,
-            }
+        #[test]
+        fn should_be_true_from_the_version_that_added_them() {
+            assert!(!info(37).marks_orchestrators());
+            assert!(info(38).marks_orchestrators());
+            assert!(info(API_VERSION).marks_orchestrators());
         }
+    }
+
+    mod predates_client {
+        use super::*;
 
         #[test]
         fn should_be_true_for_a_daemon_older_than_the_client() {

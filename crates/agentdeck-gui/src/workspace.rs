@@ -60,6 +60,7 @@ use gpui::{
 use crate::api::{Api, PaneAt, Split, WorkspacePanes};
 use crate::canvas::{
     self, CanvasRequest, CanvasView, CardAction, ChannelAction, Node, agent_label, card_agent,
+    toast_failure,
 };
 use crate::connection::{Connection, DaemonEvent};
 use crate::delete_channel::DeleteChannelDialog;
@@ -490,6 +491,7 @@ impl WorkspaceView {
         match action {
             CardAction::Show => self.reveal_pane(id, window, cx),
             CardAction::Rename => self.rename(&pane, window, cx),
+            CardAction::Orchestrate(on) => self.orchestrate(&pane, on, window, cx),
             CardAction::CopyId => copy_id(id, window, cx),
             CardAction::Close => self.ask_to_close(&pane, window, cx),
         }
@@ -502,6 +504,20 @@ impl WorkspaceView {
         };
         let (subject, name) = (rename::Subject::Agent(pane.id), agent_label(pane, agent));
         (self.rename).update(cx, |dialog, cx| dialog.open(subject, name, window, cx));
+    }
+
+    /// Marks `pane`'s agent as an orchestrator (spec §16), or takes the mark off, if it has one.
+    fn orchestrate(&self, pane: &Pane, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(agent) = card_agent(pane) else {
+            return;
+        };
+        let name = agent_label(pane, agent);
+        let title = match on {
+            true => format!("Couldn't make {name} an orchestrator"),
+            false => format!("Couldn't remove {name} as an orchestrator"),
+        };
+        let marking = self.api.mark_orchestrator(pane.id, on, cx);
+        toast_failure(marking, title, window, cx);
     }
 
     /// Closes `pane`, asking first while it runs.
@@ -573,6 +589,10 @@ impl WorkspaceView {
             PaneRequest::Rename => {
                 let pane = pane.clone();
                 self.rename(&pane, window, cx);
+            }
+            PaneRequest::Orchestrate(on) => {
+                let pane = pane.clone();
+                self.orchestrate(&pane, on, window, cx);
             }
             PaneRequest::RestartAgent => {
                 let Some(agent) = crate::pane::exited_agent(pane) else {
@@ -2505,6 +2525,70 @@ mod tests {
             );
             harness.request(0, PaneRequest::Rename, cx);
             assert_eq!(naming(cx), Some((Subject::Agent(id(7)), "impl".into())));
+        }
+
+        #[gpui::test]
+        fn should_mark_an_orchestrator_from_a_card_or_a_panes_menu(cx: &mut TestAppContext) {
+            let (harness, cx) = open(cx);
+            let marked = || harness.api.marked_agents.lock().unwrap().clone();
+
+            pick(&harness, "card impl", "menu Make orchestrator", cx);
+            assert_eq!(marked(), [(id(7), true)]);
+
+            harness.act(
+                |view, window, cx| view.set_side(Side::Panes, window, cx),
+                cx,
+            );
+            harness.request(0, PaneRequest::Orchestrate(false), cx);
+            assert_eq!(marked(), [(id(7), true), (id(7), false)]);
+        }
+
+        #[gpui::test]
+        fn should_toast_a_mark_that_fails(cx: &mut TestAppContext) {
+            let (harness, cx) = open(cx);
+
+            for (on, title) in [
+                (true, "Couldn't make impl an orchestrator"),
+                (false, "Couldn't remove impl as an orchestrator"),
+            ] {
+                harness.api.fail_next("no daemon");
+                harness.act(
+                    |view, window, cx| {
+                        view.on_card(id(7), CardAction::Orchestrate(on), window, cx);
+                    },
+                    cx,
+                );
+                settle(&harness, cx);
+
+                let shown = cx.update(|_, cx| crate::notice::shown(cx));
+                let shown = shown.last().map(|notice| notice.title.to_string());
+                assert_eq!(shown.as_deref(), Some(title));
+            }
+        }
+
+        #[gpui::test]
+        fn should_badge_an_orchestrator_in_focus_and_not_among_the_panes(cx: &mut TestAppContext) {
+            let (harness, cx) = open(cx);
+            pick(&harness, "card impl", "menu Make orchestrator", cx);
+            harness.act(|view, window, cx| view.reread(window, cx), cx);
+            settle(&harness, cx);
+
+            harness.act(
+                |view, window, cx| view.set_side(Side::Panes, window, cx),
+                cx,
+            );
+            settle(&harness, cx);
+            assert!(cx.debug_bounds("orchestrator badge").is_none());
+
+            harness.act(
+                |view, window, cx| {
+                    view.set_side(Side::Canvas, window, cx);
+                    view.focus_on(&[id(7)], window, cx);
+                },
+                cx,
+            );
+            settle(&harness, cx);
+            assert!(cx.debug_bounds("orchestrator badge").is_some());
         }
 
         #[gpui::test]

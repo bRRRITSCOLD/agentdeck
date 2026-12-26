@@ -19,10 +19,11 @@ mod posts;
 mod selection;
 mod tidy;
 mod view;
+mod workers;
 
 pub use camera::Camera;
 pub use card::{agent as card_agent, name as agent_label};
 pub use grid::dots;
 pub use panel::ChannelChip;
 pub use places::Node;
-pub use view::{CanvasRequest, CanvasView, CardAction, ChannelAction};
+pub use view::{CanvasRequest, CanvasView, CardAction, ChannelAction, mark_label, toast_failure};

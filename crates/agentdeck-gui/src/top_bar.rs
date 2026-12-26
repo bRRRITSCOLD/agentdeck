@@ -18,7 +18,7 @@
 use brrritscold_core_gpui::{
     ActiveTheme as _, Button, ButtonSize, ButtonVariant, DropdownMenu, DropdownMenuAlign,
     DropdownMenuContent, DropdownMenuItem, DropdownMenuItemVariant, DropdownMenuSeparator,
-    IconName, StateDotState, ToggleGroup, ToggleGroupItem, ToggleGroupSpacing,
+    IconName, ToggleGroup, ToggleGroupItem, ToggleGroupSpacing,
 };
 use brrritscold_core_gpui_tokens::primitive::{font_size, font_weight, space};
 use gpui::prelude::FluentBuilder as _;
@@ -31,7 +31,7 @@ use crate::canvas::ChannelChip;
 use crate::gui_state::Side;
 use crate::new_agent::NewAgent;
 use crate::overview::AgentCounts;
-use crate::state_dot;
+use crate::rollup::rollup;
 
 actions!(
     agentdeck,
@@ -210,7 +210,7 @@ impl RenderOnce for TopBar {
                 (true, _) => bar.child(outline("unarchive", "Unarchive", UnarchiveWorkspace)),
                 (false, Some(Side::Canvas)) => match self.canvas {
                     OnCanvas::Plane(panel) => {
-                        (bar.child(rollup(self.agents, cx))).child(toggle_panel(panel))
+                        (bar.child(rollup(self.agents, 1., cx))).child(toggle_panel(panel))
                     }
                     OnCanvas::Focus(channels) => (bar.children(chips(channels, cx)))
                         .child(outline("back to canvas", "Back to canvas", LeaveFocus)),
@@ -219,31 +219,6 @@ impl RenderOnce for TopBar {
             })
             .child(menu(self.archived, self.muted))
     }
-}
-
-/// Penpot `Rollup`: "3 working" and "1 blocked", each with its mark and left out at 0.
-fn rollup(agents: AgentCounts, cx: &App) -> impl IntoElement + use<> {
-    let muted = cx.theme().semantic().muted_foreground;
-    let count = |name: &'static str, state: StateDotState, count: usize| {
-        (count > 0).then(|| {
-            div()
-                .debug_selector(move || format!("{count} {name}"))
-                .flex()
-                .items_center()
-                .gap(space::S1_5)
-                .child(state_dot::mark(state))
-                .child(format!("{count} {name}"))
-        })
-    };
-    div()
-        .flex_none()
-        .flex()
-        .items_center()
-        .gap(space::S3)
-        .text_size(font_size::XS)
-        .text_color(muted)
-        .children(count("working", StateDotState::Working, agents.working))
-        .children(count("blocked", StateDotState::Blocked, agents.blocked))
 }
 
 /// Penpot `TogglePanel`: opens or closes the detail panel, filled while it `shows`, dead while

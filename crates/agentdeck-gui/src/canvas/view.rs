@@ -61,6 +61,7 @@ use super::panel::{ChannelChip, Listed, PanelEvent};
 use super::places::{Node, Place, Rect, around};
 use super::selection::Selection;
 use super::tidy::{Members, tidied};
+use super::workers::Workers;
 use crate::api::Api;
 use crate::connection::{Connection, DaemonEvent};
 use crate::gui_state;
@@ -86,14 +87,31 @@ const SAVE_AFTER: Duration = Duration::from_millis(400);
 const FOCUS_MAX: usize = 3;
 
 /// What a card's `…` and its context menu hold (spec §15); Focus only while it `can_focus`.
-fn card_menu(can_focus: bool) -> [Item<CardItem>; 5] {
-    [
+/// `mark` is whether its agent is an orchestrator, `None` where the daemon can't mark one.
+fn card_menu(can_focus: bool, mark: Option<bool>) -> Vec<Item<CardItem>> {
+    let mut items = vec![
         Item::new("Focus", CardItem::Focus).disabled(!can_focus),
         Item::new("Show in Panes", CardItem::Ask(CardAction::Show)),
         Item::new("Rename agent", CardItem::Ask(CardAction::Rename)),
+    ];
+    if let Some(marked) = mark {
+        let action = CardAction::Orchestrate(!marked);
+        items.push(Item::new(mark_label(marked), CardItem::Ask(action)));
+    }
+    items.extend([
         Item::new("Copy pane id", CardItem::Ask(CardAction::CopyId)),
         Item::destructive("Close pane", CardItem::Ask(CardAction::Close)),
-    ]
+    ]);
+    items
+}
+
+/// What the item that marks an agent as an orchestrator reads, or once it is `marked` the one
+/// that takes the mark off (spec §16).
+pub fn mark_label(marked: bool) -> &'static str {
+    match marked {
+        true => "Remove as orchestrator",
+        false => "Make orchestrator",
+    }
 }
 
 /// What a hub's context menu and its panel's hold (spec §15).
@@ -141,6 +159,8 @@ pub enum CardAction {
     Show,
     /// Name its agent something else.
     Rename,
+    /// Mark its agent as an orchestrator, or take the mark off (spec §16).
+    Orchestrate(bool),
     /// Copy its pane's id.
     CopyId,
     /// Close its pane, asking first while it runs.
@@ -315,6 +335,8 @@ pub struct CanvasView {
     /// A card's or a hub's context menu.
     menu: Option<(AnyView, Subscription)>,
     making: Option<Making>,
+    /// Whether its daemon can mark an agent as an orchestrator.
+    can_mark: bool,
     /// Whether it is the side showing.
     shown: bool,
     focus: FocusHandle,
@@ -373,6 +395,7 @@ impl CanvasView {
             gesture: None,
             menu: None,
             making: None,
+            can_mark: connection.read(cx).marks_orchestrators(),
             shown: false,
             focus: cx.focus_handle(),
             rereads: Rereads::default(),
@@ -808,12 +831,23 @@ impl CanvasView {
             .filter_map(|node| Some(node.rect(self.place(node)?)))
     }
 
+    /// Whether `pane`'s agent is an orchestrator (spec §16).
+    fn is_orchestrator(&self, pane: PaneId) -> bool {
+        self.pane(pane).is_some_and(|pane| pane.orchestrator)
+    }
+
+    /// What the menu of `pane`'s card holds.
+    fn card_menu(&self, pane: PaneId) -> Vec<Item<CardItem>> {
+        let mark = self.can_mark.then(|| self.is_orchestrator(pane));
+        card_menu(self.focus_from(pane).is_some(), mark)
+    }
+
     /// Where `pane`'s card or live terminal draws, once it has a place.
     fn agent_frame(&self, pane: PaneId) -> Option<Frame> {
         let (place, camera) = (self.place(Node::Agent(pane))?, self.camera?);
         Some(match camera.live() {
             true => Frame::live(place, camera),
-            false => Frame::card(place, camera),
+            false => Frame::card(place, self.is_orchestrator(pane), camera),
         })
     }
 
@@ -1730,7 +1764,11 @@ impl CanvasView {
                 let frame = self.agent_frame(pane.id)?;
                 match live {
                     true => self.live_terminal(pane, frame, cx),
-                    false => Some(self.card(Card::of(pane, &self.prs, now)?, frame, cx)),
+                    false => {
+                        let panes = self.panes.as_deref().unwrap_or_default();
+                        let workers = Workers::of(pane, panes, &self.channels);
+                        Some(self.card(Card::of(pane, &self.prs, workers, now)?, frame, cx))
+                    }
                 }
             })
             .collect()
@@ -1945,6 +1983,7 @@ impl CanvasView {
         let header = PaneHeader::new(name.clone())
             .state(pane.state, pane.exit_code)
             .in_shell(pane::in_shell(pane))
+            .orchestrator(pane.orchestrator)
             .menu(self.dropdown_menu(id, cx));
         let ring = match (pane.state, self.selected.has(Node::Agent(id))) {
             (AgentState::Blocked, _) => Some(s.destructive),
@@ -1966,7 +2005,7 @@ impl CanvasView {
     /// The `…` of `pane`'s card or header, opening its menu.
     fn dropdown_menu(&self, pane: PaneId, cx: &mut Context<Self>) -> DropdownMenu {
         let this = cx.weak_entity();
-        let items = card_menu(self.focus_from(pane).is_some());
+        let items = self.card_menu(pane);
         let menu = dropdown(&items, move |item, _, cx| {
             let _ = this.update(cx, |this, cx| this.pick(pane, item, cx));
         });
@@ -1986,7 +2025,6 @@ impl CanvasView {
         drawn: impl IntoElement,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let can_focus = self.focus_from(pane).is_some();
         let ports = [Port::Left, Port::Right].map(|port| self.port(pane, &name, port, frame, cx));
         div()
             .id(SharedString::from(format!("{what}-{pane}")))
@@ -2009,7 +2047,7 @@ impl CanvasView {
                     let pick = move |this: &mut Self, item, cx: &mut Context<Self>| {
                         this.pick(pane, item, cx);
                     };
-                    let menu = card_menu(can_focus);
+                    let menu = this.card_menu(pane);
                     this.open_menu(node, &menu, pick, at, window, cx);
                 }),
             )
@@ -2304,7 +2342,7 @@ fn joins_as(alt: bool) -> ChannelRole {
 }
 
 /// What `pane`'s agent is in `channel`, if it is in it.
-fn role_in(channel: &Channel, pane: PaneId) -> Option<ChannelRole> {
+pub fn role_in(channel: &Channel, pane: PaneId) -> Option<ChannelRole> {
     let member = channel.members.iter().find(|member| member.pane == pane)?;
     Some(member.role)
 }
@@ -4181,6 +4219,107 @@ pub(super) mod tests {
 
             assert!(cx.debug_bounds("hub impl").is_none());
             assert_eq!(harness.selected(cx), None);
+        }
+    }
+
+    mod orchestrators {
+        use super::*;
+
+        /// `lead`, an orchestrator in `#impl` with `a`, in `state`, and `b`, idle.
+        fn led(
+            camera: Camera,
+            state: AgentState,
+            cx: &mut TestAppContext,
+        ) -> (Harness, &mut VisualTestContext) {
+            let lead = Pane {
+                orchestrator: true,
+                ..agent(1, "lead")
+            };
+            let a = Pane {
+                state,
+                ..agent(2, "a")
+            };
+            let panes = vec![lead, a, agent(3, "b")];
+            let nodes = vec![node(1, 0., 0.), node(2, 700., 0.), node(3, 0., 500.)];
+            let members = [(1, MEMBER), (2, MEMBER), (3, LISTENER)];
+            open_with_at(camera, panes, vec![channel(5, "impl", &members)], nodes, cx)
+        }
+
+        const NEAR: Camera = Camera {
+            x: 0.,
+            y: 0.,
+            zoom: 0.6,
+        };
+
+        #[gpui::test]
+        fn should_have_a_larger_card_with_a_badge_after_its_name(cx: &mut TestAppContext) {
+            let (_harness, cx) = led(NEAR, AgentState::Idle, cx);
+
+            let card = cx.debug_bounds("card lead").expect("its card");
+            assert_eq!(card.size, size(px(320.), px(135.)));
+            let badge = cx.debug_bounds("orchestrator badge").expect("its badge");
+            assert!(card.contains(&badge.origin) && card.contains(&badge.bottom_right()));
+            assert_eq!(cx.debug_bounds("card a").expect("a's").size.width, px(256.));
+        }
+
+        #[gpui::test]
+        fn should_count_the_workers_that_work_and_are_blocked(cx: &mut TestAppContext) {
+            let (harness, cx) = led(NEAR, AgentState::Working, cx);
+            assert!(cx.debug_bounds("1 working").is_some());
+            assert!(cx.debug_bounds("1 blocked").is_none());
+            assert!(cx.debug_bounds("2 workers").is_none());
+
+            for (state, says) in [
+                (AgentState::Blocked, "1 blocked"),
+                (AgentState::Idle, "2 workers"),
+            ] {
+                harness.deliver(ServerMessage::State { pane: id(2), state }, cx);
+                assert!(cx.debug_bounds(says).is_some(), "{says}");
+                assert!(cx.debug_bounds("1 working").is_none());
+            }
+        }
+
+        #[gpui::test]
+        fn should_badge_its_live_terminal_too(cx: &mut TestAppContext) {
+            let (_harness, cx) = led(FULL, AgentState::Idle, cx);
+
+            let live = cx.debug_bounds("live lead").expect("its terminal");
+            let badge = cx.debug_bounds("orchestrator badge").expect("its badge");
+            assert!(live.contains(&badge.origin));
+            assert!(cx.debug_bounds("2 workers").is_none(), "on the card alone");
+        }
+
+        #[gpui::test]
+        fn should_ask_to_be_marked_or_not_from_its_menu(cx: &mut TestAppContext) {
+            let (harness, cx) = led(NEAR, AgentState::Idle, cx);
+
+            for (card, item, pane, on) in [
+                ("card a", "menu Make orchestrator", 2, true),
+                ("card lead", "menu Remove as orchestrator", 1, false),
+            ] {
+                let at = middle(card, cx);
+                cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+                settle(cx);
+                click(item, cx);
+
+                let asked = CanvasRequest::Card(id(pane), CardAction::Orchestrate(on));
+                assert_eq!(harness.requests().last(), Some(&asked));
+            }
+        }
+
+        #[test]
+        fn should_not_be_offered_under_a_daemon_that_cannot_mark_one() {
+            let labels = |mark| -> Vec<&str> {
+                let items = card_menu(true, mark);
+                items.into_iter().map(|item| item.label).collect()
+            };
+
+            assert_eq!(labels(None).len(), 5);
+            assert_eq!(
+                labels(Some(false))[2..4],
+                ["Rename agent", "Make orchestrator"]
+            );
+            assert_eq!(labels(Some(true))[3], "Remove as orchestrator");
         }
     }
 
