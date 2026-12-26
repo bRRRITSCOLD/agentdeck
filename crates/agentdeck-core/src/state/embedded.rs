@@ -130,6 +130,8 @@ mod tests {
         /// - `fullscreen-idle` → `fullscreen-working` → `fullscreen-permission-prompt` →
         ///   `fullscreen-declined`: the fullscreen TUI with a status line, a second session
         ///   whose permission prompt is declined with Esc.
+        /// - `lowercase-trust-dialog`, and `lowercase-idle` → `lowercase-permission-prompt` →
+        ///   `lowercase-declined`: v2.1.358, which writes its dialogs' key hints in lower case.
         mod claude {
             use super::*;
 
@@ -248,6 +250,54 @@ mod tests {
             #[test]
             fn should_be_idle_once_a_reply_is_written() {
                 assert_eq!(state_through(REPLIED), AgentState::Idle);
+            }
+
+            mod lowercase {
+                use super::*;
+
+                const TRUST_DIALOG: &[u8] =
+                    include_bytes!("../../tests/fixtures/claude/lowercase-trust-dialog.bytes");
+                const IDLE: &[u8] =
+                    include_bytes!("../../tests/fixtures/claude/lowercase-idle.bytes");
+                const PERMISSION_PROMPT: &[u8] =
+                    include_bytes!("../../tests/fixtures/claude/lowercase-permission-prompt.bytes");
+                const DECLINED: &[u8] =
+                    include_bytes!("../../tests/fixtures/claude/lowercase-declined.bytes");
+
+                fn state_after(fixtures: &[&[u8]]) -> AgentState {
+                    rules().evaluate(&Replay::of(&CLAUDE, fixtures).observation())
+                }
+
+                #[test]
+                fn should_be_blocked_on_the_trust_dialog() {
+                    assert_eq!(state_after(&[TRUST_DIALOG]), AgentState::Blocked);
+                }
+
+                #[test]
+                fn should_be_blocked_on_a_permission_prompt() {
+                    assert_eq!(state_after(&[IDLE]), AgentState::Idle);
+                    assert_eq!(state_after(&[IDLE, PERMISSION_PROMPT]), AgentState::Blocked);
+                }
+
+                #[test]
+                fn should_be_idle_once_a_permission_prompt_is_declined() {
+                    assert_eq!(
+                        state_after(&[IDLE, PERMISSION_PROMPT, DECLINED]),
+                        AgentState::Idle
+                    );
+                }
+
+                #[test]
+                fn should_show_the_question_of_a_dialog_as_the_last_line() {
+                    assert_eq!(
+                        line_after(&[TRUST_DIALOG]).as_deref(),
+                        Some("Trust this folder?")
+                    );
+                    assert_eq!(
+                        line_after(&[IDLE, PERMISSION_PROMPT]).as_deref(),
+                        Some("Do you want to proceed?")
+                    );
+                }
             }
 
             #[test]
