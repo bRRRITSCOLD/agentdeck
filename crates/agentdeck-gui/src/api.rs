@@ -88,6 +88,14 @@ pub trait Api: Send + Sync {
     /// can't be called that.
     fn rename_agent(&self, pane: PaneId, name: String, cx: &App) -> Task<anyhow::Result<()>>;
 
+    /// Marks the agent of `pane` as an orchestrator (spec §16), or takes the mark off.
+    fn mark_orchestrator(
+        &self,
+        pane: PaneId,
+        orchestrator: bool,
+        cx: &App,
+    ) -> Task<anyhow::Result<()>>;
+
     /// Where the nodes of `workspace`'s Canvas are (spec §15).
     fn canvas(&self, workspace: WorkspaceId, cx: &App) -> Task<anyhow::Result<Vec<CanvasNode>>>;
 
@@ -277,6 +285,21 @@ pub struct WorkspacePanes {
     pub panes: Vec<Pane>,
 }
 
+/// Changes what `patch` says of the agent of `pane`.
+fn change_pane(
+    daemon: &Daemon,
+    pane: PaneId,
+    patch: PanePatch,
+    cx: &App,
+) -> Task<anyhow::Result<()>> {
+    let client = daemon.client.clone();
+    runtime::spawn(cx, async move {
+        let changed = client.pane_update().id(pane).body(patch).send().await;
+        changed.map_err(ApiError::from)?;
+        Ok(())
+    })
+}
+
 impl Api for Daemon {
     fn snapshot(&self, cx: &App) -> Task<anyhow::Result<Snapshot>> {
         runtime::spawn(cx, within(READ_LIMIT, snapshot(self.client.clone())))
@@ -400,18 +423,24 @@ impl Api for Daemon {
     }
 
     fn rename_agent(&self, pane: PaneId, name: String, cx: &App) -> Task<anyhow::Result<()>> {
-        let client = self.client.clone();
-        runtime::spawn(cx, async move {
-            (client.pane_update().id(pane))
-                .body(PanePatch {
-                    name: Some(name),
-                    orchestrator: None,
-                })
-                .send()
-                .await
-                .map_err(ApiError::from)?;
-            Ok(())
-        })
+        let patch = PanePatch {
+            name: Some(name),
+            orchestrator: None,
+        };
+        change_pane(self, pane, patch, cx)
+    }
+
+    fn mark_orchestrator(
+        &self,
+        pane: PaneId,
+        orchestrator: bool,
+        cx: &App,
+    ) -> Task<anyhow::Result<()>> {
+        let patch = PanePatch {
+            name: None,
+            orchestrator: Some(orchestrator),
+        };
+        change_pane(self, pane, patch, cx)
     }
 
     fn canvas(&self, workspace: WorkspaceId, cx: &App) -> Task<anyhow::Result<Vec<CanvasNode>>> {
@@ -906,6 +935,8 @@ pub(crate) mod fake {
         pub launched: Mutex<Vec<Launch>>,
         /// The agents renamed: the pane and its new name, in order.
         pub renamed_agents: Mutex<Vec<(PaneId, String)>>,
+        /// Each agent marked as an orchestrator, or no longer one, in order.
+        pub marked_agents: Mutex<Vec<(PaneId, bool)>>,
         /// Where each Workspace's Canvas has its nodes.
         canvases: Mutex<HashMap<WorkspaceId, Vec<CanvasNode>>>,
         /// Each time nodes were placed, in order.
@@ -1568,6 +1599,23 @@ pub(crate) mod fake {
                 held.name = Some(name.clone());
             }
             self.renamed_agents.lock().unwrap().push((pane, name));
+            Task::ready(Ok(()))
+        }
+
+        fn mark_orchestrator(
+            &self,
+            pane: PaneId,
+            orchestrator: bool,
+            _cx: &App,
+        ) -> Task<anyhow::Result<()>> {
+            if let Some(err) = self.failure() {
+                return Task::ready(Err(err));
+            }
+            if let Some(held) = self.panes.lock().unwrap().iter_mut().find(|p| p.id == pane) {
+                held.orchestrator = orchestrator;
+            }
+            let mut marked = self.marked_agents.lock().unwrap();
+            marked.push((pane, orchestrator));
             Task::ready(Ok(()))
         }
 

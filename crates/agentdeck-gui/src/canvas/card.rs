@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use agentdeck_client::types::{Pane, PullRequest};
 use agentdeck_core::{Agent, AgentState, PaneId, PaneKind, PrState};
-use brrritscold_core_gpui::{ActiveTheme as _, Icon, IconName, StateDotState};
+use brrritscold_core_gpui::{ActiveTheme as _, IconName};
 use brrritscold_core_gpui_tokens::primitive::{
     font_family, font_size, font_weight, line_height, space,
 };
@@ -18,9 +18,12 @@ use gpui::{
 
 use super::camera::Camera;
 use super::places::{AGENT_W, Place, Rect};
+use super::workers::Workers;
 use crate::count::Count;
 use crate::new_agent::agent_name;
+use crate::orchestrator_badge::OrchestratorBadge;
 use crate::pane_header::{HEIGHT as HEADER, symbol_runs};
+use crate::rollup::rollup;
 use crate::state_dot;
 
 /// A card's width at its normal size. Raw in Penpot too: no sizing token is 256px.
@@ -28,6 +31,9 @@ const WIDTH: f32 = 256.;
 
 /// Its height: a 24px header, a 27px line and an 18px footer, `space.2` apart in `space.3`.
 const HEIGHT: f32 = 109.;
+
+/// An orchestrator's card's (spec §16), which has an 18px line more, its workers.
+const ORCHESTRATOR: Size<Pixels> = size(px(320.), px(135.));
 
 /// What a card says in place of a last line there isn't.
 const NO_LINE: &str = "No output yet";
@@ -51,6 +57,8 @@ pub struct Card {
     pub prs: usize,
     /// How long it has been blocked, or since it last printed.
     pub time: Option<SharedString>,
+    /// Its workers, when it is an orchestrator: its card is the larger one then.
+    pub workers: Option<Workers>,
 }
 
 /// The agent `pane` has a card for: an agent pane's, exited or not, or the one a shell hosts
@@ -132,8 +140,14 @@ pub fn until_next_time(pane: &Pane, now: DateTime<Utc>) -> Option<Duration> {
 }
 
 impl Card {
-    /// `pane`'s card at `now`, its open PRs among `prs`; `None` for a plain shell.
-    pub fn of(pane: &Pane, prs: &[PullRequest], now: DateTime<Utc>) -> Option<Card> {
+    /// `pane`'s card at `now`, its open PRs among `prs`, with its `workers` when it is an
+    /// orchestrator; `None` for a plain shell.
+    pub fn of(
+        pane: &Pane,
+        prs: &[PullRequest],
+        workers: Option<Workers>,
+        now: DateTime<Utc>,
+    ) -> Option<Card> {
         let agent = agent(pane)?;
         Some(Card {
             pane: pane.id,
@@ -144,12 +158,22 @@ impl Card {
             line: pane.last_line.clone().map(SharedString::from),
             prs: open_prs(pane, prs),
             time: time(pane, now),
+            workers,
         })
     }
 }
 
+/// How big a card is at its normal size, an `orchestrator`'s or another's.
+fn normal_size(orchestrator: bool) -> Size<Pixels> {
+    match orchestrator {
+        true => ORCHESTRATOR,
+        false => size(px(WIDTH), px(HEIGHT)),
+    }
+}
+
 /// Where a card, a live terminal or a hub draws, at its normal size or shrunk. Cards and hubs
-/// shrink together, once a card would be wider than its node.
+/// shrink together, once a card would be wider than its node; an orchestrator's wider one does
+/// a little sooner.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Frame {
     /// Its bounds, from the view's top left corner.
@@ -162,11 +186,12 @@ pub struct Frame {
 }
 
 impl Frame {
-    /// The frame of the card whose node is at `place`, as `camera` shows it: in the middle of
-    /// its node.
-    pub fn card(place: Place, camera: Camera) -> Frame {
+    /// The frame of the card whose node is at `place`, an `orchestrator`'s or another's, as
+    /// `camera` shows it: in the middle of its node.
+    pub fn card(place: Place, orchestrator: bool, camera: Camera) -> Frame {
         let middle = Rect::agent(place).middle();
-        Frame::centred(middle, size(px(WIDTH), px(HEIGHT)), camera)
+        let normal = normal_size(orchestrator);
+        Frame::shrunk(middle, normal, normal.width, camera)
     }
 
     /// The frame of the live terminal whose node is at `place`, as `camera` shows it: all of
@@ -185,7 +210,12 @@ impl Frame {
     /// The frame of what is `normal` big at its normal size, centred on `middle`, as `camera`
     /// shows it.
     pub fn centred(middle: Place, normal: Size<Pixels>, camera: Camera) -> Frame {
-        let scale = ((AGENT_W * camera.zoom) as f32 / WIDTH).min(1.);
+        Frame::shrunk(middle, normal, px(WIDTH), camera)
+    }
+
+    /// [`Frame::centred`], shrunk once a card `width` wide would be wider than its node.
+    fn shrunk(middle: Place, normal: Size<Pixels>, width: Pixels, camera: Camera) -> Frame {
+        let scale = (px((AGENT_W * camera.zoom) as f32) / width).min(1.);
         let size = size(normal.width * scale, normal.height * scale);
         let bounds = Bounds::centered_at(camera.to_view(middle), size);
         Frame {
@@ -230,32 +260,6 @@ impl AgentCard {
     }
 }
 
-/// The state's mark shrunk by `scale`, as core-gpui's `StateDot`, which has one size, draws it.
-fn small_mark(state: StateDotState, scale: f32, cx: &App) -> AnyElement {
-    let s = cx.theme().semantic();
-    let (icon, color) = match state {
-        StateDotState::Working => (Some(IconName::LoaderCircle), s.info),
-        StateDotState::Blocked => (None, s.destructive),
-        StateDotState::Done => (Some(IconName::CircleCheck), s.success),
-        StateDotState::Idle => (None, s.muted_foreground),
-        StateDotState::Unknown => (Some(IconName::Circle), s.muted_foreground),
-        StateDotState::Exited => (Some(IconName::X), s.muted_foreground),
-        StateDotState::ExitedError => (Some(IconName::OctagonX), s.destructive),
-    };
-    let mark = div()
-        .flex_none()
-        .size(space::S4 * scale)
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_color(color);
-    match icon {
-        Some(icon) => mark.child(Icon::new(icon).size(space::S4 * scale)),
-        None => mark.child(div().size(space::S2 * scale).rounded_full().bg(color)),
-    }
-    .into_any_element()
-}
-
 impl RenderOnce for AgentCard {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let AgentCard {
@@ -274,18 +278,15 @@ impl RenderOnce for AgentCard {
             (false, false) => (px(1.), s.border),
         };
         let state = state_dot::of(card.state, card.exit_code);
-        let mark = match scale < 1. {
-            true => small_mark(state, scale, cx),
-            false => state_dot::mark(state).into_any_element(),
-        };
+        let size = normal_size(card.workers.is_some());
         let (line, line_color) = match &card.line {
             Some(line) if blocked => (line.clone(), s.destructive),
             Some(line) => (line.clone(), s.foreground),
             None => (NO_LINE.into(), s.muted_foreground),
         };
         div()
-            .w(px(WIDTH * scale))
-            .h(px(HEIGHT * scale))
+            .w(size.width * scale)
+            .h(size.height * scale)
             .flex()
             .flex_col()
             .gap(space::S2 * scale)
@@ -296,7 +297,7 @@ impl RenderOnce for AgentCard {
             .border_color(color)
             .bg(s.card)
             .line_height(relative(line_height::NORMAL))
-            // Penpot `Header`: State, Title, Spacer, Focus and Menu.
+            // Penpot `Header`: State, Title, an orchestrator's Role, Spacer, Focus and Menu.
             .child(
                 div()
                     .flex_none()
@@ -304,19 +305,47 @@ impl RenderOnce for AgentCard {
                     .flex()
                     .items_center()
                     .gap(space::S2 * scale)
-                    .child(mark)
+                    .child(state_dot::scaled(state, scale, cx))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
-                            .text_size(text(font_size::SM))
-                            .font_weight(font_weight::MEDIUM)
-                            .text_color(s.foreground)
-                            .child(card.name),
+                            .flex()
+                            .items_center()
+                            .gap(space::S2 * scale)
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(text(font_size::SM))
+                                    .font_weight(font_weight::MEDIUM)
+                                    .text_color(s.foreground)
+                                    .child(card.name),
+                            )
+                            .children(
+                                (card.workers).map(|_| OrchestratorBadge::new().scale(scale)),
+                            ),
                     )
                     .when(scale == 1., |header| header.children(actions)),
             )
+            // Penpot `Rollup`: an orchestrator's workers.
+            .children(card.workers.map(|workers| {
+                let line = div()
+                    .flex_none()
+                    .h(px(18.) * scale)
+                    .flex()
+                    .items_center()
+                    .text_size(text(font_size::XS))
+                    .text_color(s.muted_foreground);
+                match workers.note() {
+                    Some(note) => {
+                        let selector = note.clone();
+                        line.debug_selector(move || selector.to_string())
+                            .child(note)
+                    }
+                    None => line.child(rollup(workers.agents, scale, cx)),
+                }
+            }))
             // Penpot `Activity`: its last line, in mono on `muted`, cut off at its end.
             .child(
                 div()
@@ -540,7 +569,7 @@ mod tests {
         const PLACE: Place = Place { x: 100., y: 50. };
 
         fn frame(zoom: f64) -> Frame {
-            Frame::card(PLACE, Camera { x: 0., y: 0., zoom })
+            Frame::card(PLACE, false, Camera { x: 0., y: 0., zoom })
         }
 
         #[test]
@@ -574,6 +603,19 @@ mod tests {
             assert_eq!(frame.bounds.size, size(px(900.), px(588.)));
             // Its ports are level with its header, which keeps its size.
             assert_eq!(frame.ports.center().y, px(75. + 18.));
+        }
+
+        #[test]
+        fn should_draw_an_orchestrators_larger_and_never_wider_than_its_node() {
+            let camera = |zoom| Camera { x: 0., y: 0., zoom };
+            let frame = |zoom| Frame::card(PLACE, true, camera(zoom));
+
+            assert_eq!(frame(0.6).bounds.size, size(px(320.), px(135.)));
+            assert_eq!(frame(0.6).scale, 1.);
+            // The node shows 300px wide: another agent's card still fits it.
+            assert!((frame(0.5).bounds.size.width - px(300.)).abs() < px(0.01));
+            assert!((frame(0.5).scale - 300. / 320.).abs() < 1e-4);
+            assert_eq!(Frame::card(PLACE, false, camera(0.5)).scale, 1.);
         }
 
         #[test]

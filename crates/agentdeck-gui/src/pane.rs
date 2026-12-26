@@ -37,7 +37,7 @@ use gpui::{
     Styled as _, Subscription, Window, div, px,
 };
 
-use crate::canvas::{agent_label, card_agent};
+use crate::canvas::{agent_label, card_agent, mark_label};
 use crate::connection::{Connection, DaemonEvent};
 use crate::new_agent::agent_name;
 use crate::pane_header::PaneHeader;
@@ -178,6 +178,8 @@ pub enum PaneRequest {
     CopyId,
     /// Name its agent something else: a pane with an agent only.
     Rename,
+    /// Mark its agent as an orchestrator, or take the mark off (spec §16): the same panes.
+    Orchestrate(bool),
     /// Type the resume command of the agent it hosted last into its shell: a shell pane's
     /// hosted agent exited strip ([`hosted_exit`]).
     ResumeHosted,
@@ -209,8 +211,13 @@ pub enum Setting {
 }
 
 /// The menu items before the separator and Close pane: the splits, in a tab only, Rename agent
-/// for a pane with an agent, exited or not, and Copy pane id.
-pub fn menu_items(pane: &Pane, setting: Setting) -> Vec<(&'static str, IconName, PaneRequest)> {
+/// for a pane with an agent, exited or not, with Make orchestrator or, once it is one, Remove as
+/// orchestrator where the daemon `can_mark` one, and Copy pane id.
+pub fn menu_items(
+    pane: &Pane,
+    setting: Setting,
+    can_mark: bool,
+) -> Vec<(&'static str, IconName, PaneRequest)> {
     let mut items = match setting {
         Setting::Tab => vec![
             (
@@ -228,6 +235,10 @@ pub fn menu_items(pane: &Pane, setting: Setting) -> Vec<(&'static str, IconName,
     };
     if card_agent(pane).is_some() {
         items.push(("Rename agent", IconName::Pencil, PaneRequest::Rename));
+        if can_mark {
+            let request = PaneRequest::Orchestrate(!pane.orchestrator);
+            items.push((mark_label(pane.orchestrator), IconName::Crown, request));
+        }
     }
     items.push(("Copy pane id", IconName::Copy, PaneRequest::CopyId));
     items
@@ -247,6 +258,8 @@ pub struct PaneView {
     closing: bool,
     /// The hosted agent exit whose strip was dismissed, or resumed; GUI state only.
     dismissed: Option<LastHosted>,
+    /// Whether its daemon can mark an agent as an orchestrator.
+    can_mark: bool,
     terminal: Entity<TerminalView>,
     _subscriptions: [Subscription; 2],
 }
@@ -277,6 +290,7 @@ impl PaneView {
             left_title: None,
             closing: false,
             dismissed: None,
+            can_mark: connection.read(cx).marks_orchestrators(),
             terminal,
             _subscriptions: [titles, states],
         }
@@ -461,7 +475,7 @@ impl PaneView {
                     .icon(IconName::Ellipsis),
             )
             .content(
-                (menu_items(&self.pane, self.setting).into_iter())
+                (menu_items(&self.pane, self.setting, self.can_mark).into_iter())
                     .fold(
                         DropdownMenuContent::new(),
                         |content, (label, icon, request)| content.item(item(label, icon, request)),
@@ -517,12 +531,13 @@ impl Focusable for PaneView {
 }
 
 impl PaneView {
-    /// Its header: its title, state, "in shell" while it hosts an agent, its actions and its
-    /// menu.
+    /// Its header: its title, an orchestrator's badge in Focus, its state, "in shell" while it
+    /// hosts an agent, its actions and its menu.
     pub fn header(&self, cx: &mut Context<Self>) -> PaneHeader {
         PaneHeader::new(self.heading())
             .state(self.pane.state, self.pane.exit_code)
             .in_shell(in_shell(&self.pane))
+            .orchestrator(self.setting == Setting::Focus && self.pane.orchestrator)
             .actions(self.actions(cx))
             .menu(self.menu(cx))
     }
@@ -640,7 +655,7 @@ mod tests {
         use super::*;
 
         fn labels(pane: &Pane) -> Vec<&'static str> {
-            (menu_items(pane, Setting::Tab).into_iter())
+            (menu_items(pane, Setting::Tab, true).into_iter())
                 .map(|(label, ..)| label)
                 .collect()
         }
@@ -653,12 +668,43 @@ mod tests {
                 labels(&shell),
                 ["Split right", "Split down", "Copy pane id"]
             );
-            assert_eq!(menu_items(&shell, Setting::Tab)[2].2, PaneRequest::CopyId);
+            assert_eq!(
+                menu_items(&shell, Setting::Tab, true)[2].2,
+                PaneRequest::CopyId
+            );
         }
 
         #[test]
         fn should_offer_no_split_in_focus() {
-            let items = menu_items(&agent_pane(Agent::Claude), Setting::Focus);
+            let items = menu_items(&agent_pane(Agent::Claude), Setting::Focus, true);
+
+            let labels: Vec<_> = items.into_iter().map(|(label, ..)| label).collect();
+            assert_eq!(
+                labels,
+                ["Rename agent", "Make orchestrator", "Copy pane id"]
+            );
+        }
+
+        #[test]
+        fn should_offer_to_make_an_agent_an_orchestrator_or_no_longer_one() {
+            let plain = agent_pane(Agent::Claude);
+            let marked = Pane {
+                orchestrator: true,
+                ..plain.clone()
+            };
+
+            for (pane, label, on) in [
+                (&plain, "Make orchestrator", true),
+                (&marked, "Remove as orchestrator", false),
+            ] {
+                let (shown, _, request) = menu_items(pane, Setting::Tab, true)[3];
+                assert_eq!((shown, request), (label, PaneRequest::Orchestrate(on)));
+            }
+        }
+
+        #[test]
+        fn should_not_offer_to_under_a_daemon_that_cannot() {
+            let items = menu_items(&agent_pane(Agent::Claude), Setting::Focus, false);
 
             let labels: Vec<_> = items.into_iter().map(|(label, ..)| label).collect();
             assert_eq!(labels, ["Rename agent", "Copy pane id"]);

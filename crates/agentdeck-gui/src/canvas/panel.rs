@@ -87,15 +87,14 @@ pub fn frame(cx: &App) -> Div {
         .text_color(s.foreground)
 }
 
-/// Penpot `Header`: `mark`, `name` and the `note` after it, then `buttons` and the one that
+/// Penpot `Header`: `mark`, `name` and what comes `after` it, then `buttons` and the one that
 /// closes the panel, which runs `close`.
 pub fn header(
     mark: impl IntoElement,
     name: SharedString,
-    note: SharedString,
+    after: impl IntoElement,
     buttons: impl IntoElement,
     close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    cx: &App,
 ) -> Div {
     div()
         .flex_none()
@@ -105,8 +104,8 @@ pub fn header(
         .items_center()
         .gap(space::S2)
         .child(div().flex_none().child(mark))
-        .child(title(name))
-        .child(note_text(note, cx).flex_none())
+        .child(title(name).debug_selector(|| "panel title".into()))
+        .child(div().flex_none().child(after))
         .child(div().flex_1())
         .child(buttons)
         .child(

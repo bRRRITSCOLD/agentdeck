@@ -10,6 +10,7 @@ use gpui::{
     RenderOnce, SharedString, Styled as _, Window, div,
 };
 
+use crate::orchestrator_badge::OrchestratorBadge;
 use crate::state_dot;
 use crate::terminal::SYMBOL_FAMILIES;
 
@@ -87,6 +88,7 @@ pub struct PaneHeader {
     state: AgentState,
     exit_code: Option<i64>,
     in_shell: bool,
+    orchestrator: bool,
     actions: Vec<AnyElement>,
     menu: Option<DropdownMenu>,
     radius: Option<Pixels>,
@@ -100,6 +102,7 @@ impl PaneHeader {
             state: AgentState::Idle,
             exit_code: None,
             in_shell: false,
+            orchestrator: false,
             actions: Vec::new(),
             menu: None,
             radius: None,
@@ -118,6 +121,12 @@ impl PaneHeader {
     /// otherwise (spec §11).
     pub fn in_shell(mut self, in_shell: bool) -> Self {
         self.in_shell = in_shell;
+        self
+    }
+
+    /// Whether its agent is an orchestrator: the `Role` part, its badge, after the name.
+    pub fn orchestrator(mut self, orchestrator: bool) -> Self {
+        self.orchestrator = orchestrator;
         self
     }
 
@@ -143,6 +152,9 @@ impl PaneHeader {
     #[cfg(test)]
     pub fn parts(&self) -> Vec<&'static str> {
         let mut parts = vec!["State", "Title"];
+        if self.orchestrator {
+            parts.push("Role");
+        }
         if self.in_shell {
             parts.push("Host");
         }
@@ -186,6 +198,9 @@ impl RenderOnce for PaneHeader {
                     .text_color(s.foreground)
                     .children(title),
             )
+            .when(self.orchestrator, |header| {
+                header.child(OrchestratorBadge::new())
+            })
             // Penpot `Host`: xs, `muted-foreground`.
             .when(self.in_shell, |header| {
                 header.child(

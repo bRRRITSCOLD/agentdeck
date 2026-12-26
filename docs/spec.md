@@ -829,7 +829,7 @@ CREATE TABLE canvas_nodes (          -- where the user, or the GUI for them, put
   - `branch` and `repository`: the branch its current folder has checked out, from the repo's `HEAD`, and the `owner/name` that folder's remote gives (§3, Suggestions). Null outside a repo, on a detached HEAD, or with no GitHub remote. Read with the current folder (§6), so an idle pane costs nothing, and off the state timer, so a slow `git` holds nothing up: the branch each time, the remotes only once the repo's `config` file has changed. A change is sent as a `changed` pane.
 - `last_line` and `active_at` go to every client as `{"t":"activity","pane":"<id>","line":"…","at":"…"}`, at most once a second per pane, the last change always, not as a `changed`, which would have every client reread the pane. None of these is stored: after a daemon restart they are null until the pane prints.
 - An agent's **open PRs** are the kept, open ones (§8) in its `repository` whose head is its `branch`.
-- A card's `…` and its context menu hold **Focus**, **Show in Panes**, **Rename agent**, **Copy pane id** and **Close pane**, which asks first as in Panes. Rename agent is also in the pane's `…` menu on the Panes side, and New agent has an optional Name.
+- A card's `…` and its context menu hold **Focus**, **Show in Panes**, **Rename agent**, **Copy pane id** and **Close pane**, which asks first as in Panes. §16 adds one after Rename agent. Rename agent is also in the pane's `…` menu on the Panes side, and New agent has an optional Name.
 
 ### Live terminals
 
@@ -891,8 +891,9 @@ An **orchestrator** is an agent marked as leading others, its **workers**. The m
 ### What shows
 
 - **Card** (Penpot "Parts" → `AgentCard`, orchestrator): 320px wide, with an `OrchestratorBadge` (a crown and "orchestrator") after the name and, under them, how many of its workers are working and blocked, each left out at 0, as the top bar counts the Workspace's (§15). With none of either it says "3 workers", and with no workers "No workers yet", so the card keeps its height.
+- Being wider, it starts to shrink as the canvas zooms out a little before the other cards do (§15), under 54% against 43%, so it never reaches past its node.
 - Its dot, its ring and its time stay its own. A blocked worker shows in the count, in `destructive`, and doesn't make the orchestrator's card look blocked.
-- The badge also follows the name over its live terminal, on the canvas and in Focus, and in its detail panel. The counts are the card's alone.
+- The badge also follows the name over its live terminal, on the canvas and in Focus, and in its detail panel. The counts are the card's alone. In the panel the badge has the CLI's place, which goes before the folder, since both don't fit beside a name.
 - Tidy, edges, the sidebar and the Panes side stay as they are.
 
 ### What stays the same

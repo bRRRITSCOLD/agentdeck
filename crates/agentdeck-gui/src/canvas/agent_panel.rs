@@ -22,6 +22,7 @@ use super::panel::{self, ChannelChip, PanelEvent};
 use super::view::toast_failure;
 use crate::api::Api;
 use crate::new_agent::{agent_name, home_folder};
+use crate::orchestrator_badge::OrchestratorBadge;
 use crate::state_dot;
 
 /// The panel on one agent.
@@ -145,7 +146,20 @@ impl Render for AgentPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pane = &self.pane;
         let id = pane.id;
-        let cli = card::agent(pane).map_or("", agent_name);
+        let cli = panel::note_text(card::agent(pane).map_or("", agent_name), cx)
+            .debug_selector(|| "panel cli".into())
+            .flex_none();
+        // Both don't fit beside a name: an orchestrator's badge has the CLI's place, which goes
+        // before the folder.
+        let (after, cli) = match pane.orchestrator {
+            true => (
+                div()
+                    .debug_selector(|| "panel badge".into())
+                    .child(OrchestratorBadge::new()),
+                Some(cli),
+            ),
+            false => (cli, None),
+        };
         let focus = div()
             .debug_selector(|| "focus agent".into())
             .flex_none()
@@ -159,10 +173,9 @@ impl Render for AgentPanel {
         let header = panel::header(
             state_dot::mark(state_dot::of(pane.state, pane.exit_code)),
             self.name(),
-            cli.into(),
+            after,
             focus,
             cx.listener(|_, _, _, cx| cx.emit(PanelEvent::Close)),
-            cx,
         );
         // Penpot `Where`.
         let place = div()
@@ -172,6 +185,7 @@ impl Render for AgentPanel {
             .flex()
             .items_center()
             .gap(space::S1_5)
+            .children(cli)
             .child(panel::place(
                 IconName::Folder,
                 folder_name(&pane.folder, &home_folder()),
@@ -228,6 +242,36 @@ mod tests {
         assert!(cx.debug_bounds("chip review").is_some());
         assert!(cx.debug_bounds("chip plan").is_none());
         assert!(cx.debug_bounds("Typed in when impl is idle").is_some());
+    }
+
+    #[gpui::test]
+    fn should_badge_an_orchestrator_after_its_whole_name(cx: &mut TestAppContext) {
+        let plain = agent(1, "lead");
+        let lead = Pane {
+            orchestrator: true,
+            ..plain.clone()
+        };
+        let (harness, cx) = open_with(vec![plain], vec![], vec![node(1, 0., 0.)], cx);
+        click("card lead", cx);
+        let bounds = |selector: &'static str, cx: &mut VisualTestContext| {
+            cx.debug_bounds(selector).expect(selector)
+        };
+        let whole = bounds("panel title", cx).size.width;
+        assert!(cx.debug_bounds("panel badge").is_none());
+
+        harness.act(
+            |canvas, window, cx| canvas.set_panes(vec![lead], window, cx),
+            cx,
+        );
+
+        let name = bounds("panel title", cx);
+        assert_eq!(name.size.width, whole);
+        let badge = bounds("panel badge", cx);
+        assert!(name.right() <= badge.left());
+        assert!(badge.right() < bounds("focus agent", cx).left());
+        // Its CLI makes way for the badge.
+        let cli = bounds("panel cli", cx);
+        assert!(bounds("agent place", cx).contains(&cli.origin));
     }
 
     #[gpui::test]
