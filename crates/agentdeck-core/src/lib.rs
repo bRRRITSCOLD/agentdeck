@@ -1,6 +1,7 @@
 //! GPUI-free domain types for agentdeck: ids, states and the state rules engine.
 //! No IO, no GPUI, no tokio.
 //!
+//! - [`channel`]: the names agents and channels go by, and a member's role (spec §14).
 //! - [`daemon`]: `daemon.json`, where clients find the daemon, and [`API_VERSION`].
 //! - [`id`]: one id newtype per entity.
 //! - [`pane`], [`pr`]: the text-valued columns of spec §3 as enums.
@@ -18,6 +19,7 @@
 mod schema;
 mod text_enum;
 
+pub mod channel;
 pub mod daemon;
 pub mod id;
 pub mod layout;
@@ -29,8 +31,9 @@ pub mod repository;
 pub mod state;
 pub mod ws;
 
+pub use channel::ChannelRole;
 pub use daemon::{API_VERSION, DaemonInfo};
-pub use id::{PaneId, TabId, WorkspaceId};
+pub use id::{ChannelId, PaneId, TabId, WorkspaceId};
 pub use layout::{Layout, LayoutError, Ratio, SplitDirection};
 pub use pane::{Agent, CLEAR_LINE, PaneKind};
 pub use pr::{

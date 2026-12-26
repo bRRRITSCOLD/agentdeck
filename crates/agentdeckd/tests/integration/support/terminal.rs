@@ -70,6 +70,7 @@ impl Place {
             agent: None,
             argv: Some(argv.iter().map(|arg| (*arg).to_owned()).collect()),
             cwd: self.folder(),
+            name: None,
         }
     }
 
@@ -81,6 +82,7 @@ impl Place {
             agent: Some(agent),
             argv: None,
             cwd: self.folder(),
+            name: None,
         }
     }
 

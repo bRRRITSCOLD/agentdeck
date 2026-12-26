@@ -64,6 +64,110 @@
         ],
         "type": "object"
       },
+      "Channel": {
+        "description": "A named place in a Workspace where its agents and the user post (spec §14).",
+        "properties": {
+          "created_at": {
+            "description": "When it was made.",
+            "type": "string"
+          },
+          "id": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ChannelId"
+              }
+            ],
+            "description": "The channel's id."
+          },
+          "last_post_at": {
+            "description": "When something was last posted to it; null until then.",
+            "nullable": true,
+            "type": "string"
+          },
+          "members": {
+            "description": "The agents in it, in the order they joined. The user is in none.",
+            "items": {
+              "$ref": "#/components/schemas/ChannelMember"
+            },
+            "type": "array"
+          },
+          "name": {
+            "description": "Its name, without a `#`, unique in its Workspace.",
+            "type": "string"
+          },
+          "workspace_id": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/WorkspaceId"
+              }
+            ],
+            "description": "The Workspace it belongs to."
+          }
+        },
+        "required": [
+          "created_at",
+          "id",
+          "members",
+          "name",
+          "workspace_id"
+        ],
+        "type": "object"
+      },
+      "ChannelId": {
+        "format": "uuid",
+        "type": "string"
+      },
+      "ChannelMember": {
+        "description": "An agent in a channel.",
+        "properties": {
+          "name": {
+            "description": "The agent's name.",
+            "type": "string"
+          },
+          "pane": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PaneId"
+              }
+            ],
+            "description": "The agent's pane."
+          },
+          "role": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ChannelRole"
+              }
+            ],
+            "description": "Whether it posts or only listens."
+          }
+        },
+        "required": [
+          "name",
+          "pane",
+          "role"
+        ],
+        "type": "object"
+      },
+      "ChannelPatch": {
+        "description": "`PATCH /v1/channels/{id}`.",
+        "properties": {
+          "name": {
+            "description": "Its new name, as `POST /v1/workspaces/{id}/channels` takes one.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "ChannelRole": {
+        "enum": [
+          "member",
+          "listener"
+        ],
+        "type": "string"
+      },
       "ChecksState": {
         "enum": [
           "pending",
@@ -471,6 +575,89 @@
         ],
         "description": "A tab's split tree. Every pane appears once; [`Layout::split`] keeps it that way."
       },
+      "MemberRole": {
+        "description": "`PUT /v1/channels/{id}/members/{pane}`.",
+        "properties": {
+          "role": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ChannelRole"
+              }
+            ],
+            "default": "member",
+            "description": "`member` when absent."
+          }
+        },
+        "type": "object"
+      },
+      "Message": {
+        "description": "Something posted to a channel.",
+        "properties": {
+          "author": {
+            "description": "The agent's name when it posted, or `user`.",
+            "type": "string"
+          },
+          "channel_id": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ChannelId"
+              }
+            ],
+            "description": "The channel it was posted to."
+          },
+          "created_at": {
+            "description": "When it was posted.",
+            "type": "string"
+          },
+          "id": {
+            "description": "A number: a later post's is higher.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "pane": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PaneId"
+              }
+            ],
+            "description": "The pane whose agent posted it; null for the user's, and once the pane is gone.",
+            "nullable": true
+          },
+          "text": {
+            "description": "What was posted.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "author",
+          "channel_id",
+          "created_at",
+          "id",
+          "text"
+        ],
+        "type": "object"
+      },
+      "NewChannel": {
+        "description": "`POST /v1/workspaces/{id}/channels`.",
+        "properties": {
+          "members": {
+            "default": [],
+            "description": "The agents to join to it. None when absent.",
+            "items": {
+              "$ref": "#/components/schemas/NewMember"
+            },
+            "type": "array"
+          },
+          "name": {
+            "description": "Its name, without a `#`: 1 to 32 of a-z, 0-9 and -, starting with a letter or a digit.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
       "NewLink": {
         "description": "`POST /v1/workspaces/{id}/links`: the Repository to link, by name, or by GitHub's id with what the client holds of it.",
         "properties": {
@@ -512,6 +699,54 @@
         ],
         "type": "object"
       },
+      "NewMember": {
+        "description": "An agent to join to a new channel.",
+        "properties": {
+          "pane": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PaneId"
+              }
+            ],
+            "description": "The agent's pane."
+          },
+          "role": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ChannelRole"
+              }
+            ],
+            "default": "member",
+            "description": "`member` when absent."
+          }
+        },
+        "required": [
+          "pane"
+        ],
+        "type": "object"
+      },
+      "NewMessage": {
+        "description": "`POST /v1/channels/{id}/messages`.",
+        "properties": {
+          "pane": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PaneId"
+              }
+            ],
+            "description": "The posting agent's pane; absent for the user.",
+            "nullable": true
+          },
+          "text": {
+            "description": "What to post: up to 16 KiB, not blank.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "type": "object"
+      },
       "NewPane": {
         "description": "`POST /v1/panes`.",
         "properties": {
@@ -543,6 +778,11 @@
               }
             ],
             "description": "An agent or a shell."
+          },
+          "name": {
+            "description": "What to call an agent pane's agent: 1 to 32 of a-z, 0-9 and -, starting with a letter or a digit, unique in the Workspace and not `user`. Named after its agent when absent.",
+            "nullable": true,
+            "type": "string"
           },
           "tab_id": {
             "allOf": [
@@ -674,6 +914,11 @@
             "description": "The agent a shell pane hosted last, once it has left and the shell is back: which one, and its session when the daemon found it. Null while the pane hosts an agent, before it hosted any, once its shell exits and after a daemon restart (spec §3, §7).",
             "nullable": true
           },
+          "name": {
+            "description": "Its agent's name (spec §14), unique in its Workspace: what channels and other agents call it. It stays with the pane until the user changes it; null for a shell that never ran an agent, and from a daemon before `API_VERSION` 34.",
+            "nullable": true,
+            "type": "string"
+          },
           "session_id": {
             "description": "The agent's session id: chosen at launch for `claude`, found after launch for `codex` (null until Codex has written its session file).",
             "nullable": true,
@@ -751,6 +996,19 @@
         ],
         "type": "string"
       },
+      "PanePatch": {
+        "description": "`PATCH /v1/panes/{id}`.",
+        "properties": {
+          "name": {
+            "description": "The agent's new name, as `POST /v1/panes` takes one.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
       "PaneRespawn": {
         "description": "`POST /v1/panes/{id}/respawn`.",
         "properties": {
@@ -786,6 +1044,23 @@
             "type": "string"
           }
         ]
+      },
+      "PostedMessage": {
+        "description": "What `POST /v1/channels/{id}/messages` answers.",
+        "properties": {
+          "message": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Message"
+              }
+            ],
+            "description": "The post, as stored."
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "type": "object"
       },
       "PrClose": {
         "description": "`POST /v1/prs/close`: the pull requests to close on GitHub.",
@@ -1583,6 +1858,345 @@
   },
   "openapi": "3.0.3",
   "paths": {
+    "/v1/channels": {
+      "get": {
+        "description": "then name. A Workspace that doesn't exist is 400 `unknown_workspace`.",
+        "operationId": "channel_list",
+        "parameters": [
+          {
+            "description": "Only this Workspace's channels.",
+            "in": "query",
+            "name": "workspace",
+            "schema": {
+              "$ref": "#/components/schemas/WorkspaceId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Channel"
+                  },
+                  "title": "Array_of_Channel",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "successful operation"
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Every channel, or those of the Workspace `workspace` names, by Workspace (oldest first),"
+      }
+    },
+    "/v1/channels/{id}": {
+      "delete": {
+        "operationId": "channel_delete",
+        "parameters": [
+          {
+            "description": "The entity's id.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ChannelId"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "successful deletion"
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Deletes a channel with its members and its history."
+      },
+      "get": {
+        "operationId": "channel_get",
+        "parameters": [
+          {
+            "description": "The entity's id.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ChannelId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Channel"
+                }
+              }
+            },
+            "description": "successful operation"
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "One channel, with its members."
+      },
+      "patch": {
+        "operationId": "channel_update",
+        "parameters": [
+          {
+            "description": "The entity's id.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ChannelId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChannelPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Channel"
+                }
+              }
+            },
+            "description": "successful operation"
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Renames a channel. 400 `invalid_name`, 409 `name_taken`."
+      }
+    },
+    "/v1/channels/{id}/members/{pane}": {
+      "delete": {
+        "description": "stays.",
+        "operationId": "channel_member_delete",
+        "parameters": [
+          {
+            "description": "The channel's id.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ChannelId"
+            }
+          },
+          {
+            "description": "The member's pane.",
+            "in": "path",
+            "name": "pane",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/PaneId"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "successful deletion"
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Takes a pane's agent out of a channel; 404 `not_found` when it isn't in it. What it posted"
+      },
+      "put": {
+        "description": "channel's Workspace (400 `unknown_pane`) that has an agent, running or exited, or hosts one (409 `no_agent`). An agent that joins isn't sent what was posted before.",
+        "operationId": "channel_member_put",
+        "parameters": [
+          {
+            "description": "The channel's id.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ChannelId"
+            }
+          },
+          {
+            "description": "The member's pane.",
+            "in": "path",
+            "name": "pane",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/PaneId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MemberRole"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Channel"
+                }
+              }
+            },
+            "description": "successful operation"
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Joins a pane's agent to a channel, or changes its role in it. The pane is one of the"
+      }
+    },
+    "/v1/channels/{id}/messages": {
+      "get": {
+        "description": "only those older than the message `before` when given, so a page's first id gets the page before it.",
+        "operationId": "channel_messages",
+        "parameters": [
+          {
+            "description": "The entity's id.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ChannelId"
+            }
+          },
+          {
+            "description": "Only messages older than this one.",
+            "in": "query",
+            "name": "before",
+            "schema": {
+              "format": "int64",
+              "nullable": true,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "At most this many of the newest: 50 when absent, 200 at most.",
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "format": "uint32",
+              "minimum": 0,
+              "nullable": true,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Message"
+                  },
+                  "title": "Array_of_Message",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "successful operation"
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "A channel's newest messages, oldest first: `limit` of them (50 when absent, 200 at most),"
+      },
+      "post": {
+        "description": "before this answers. Refusals: 400 `invalid_message` (blank, or over 16 KiB) and `unknown_pane`; 409 `not_member`, `listen_only`, `no_agent` (a shell that hosts no agent now) and `archived` (the channel's Workspace is).",
+        "operationId": "channel_post",
+        "parameters": [
+          {
+            "description": "The entity's id.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ChannelId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewMessage"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostedMessage"
+                }
+              }
+            },
+            "description": "successful creation"
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Posts to a channel, as the agent in `pane`, or as the user without one. The post is stored"
+      }
+    },
     "/v1/github/auth": {
       "get": {
         "description": "client ID is set. Never the token or the client ID.",
@@ -1856,7 +2470,7 @@
     },
     "/v1/panes": {
       "post": {
-        "description": "the tab's layout.\n\n`claude` and `codex` panes start with no prompt: an agent reads its own CLAUDE.md or AGENTS.md, and work reaches it by pasting or `input`. Claude Code starts on a session id agentdeck chooses; a Codex pane's is found once Codex writes its session file, and `session_id` is set then.",
+        "description": "the tab's layout.\n\n`claude` and `codex` panes start with no prompt: an agent reads its own CLAUDE.md or AGENTS.md, and work reaches it by pasting or `input`. Claude Code starts on a session id agentdeck chooses; a Codex pane's is found once Codex writes its session file, and `session_id` is set then.\n\nAn agent pane's `name` is its agent's: 400 `invalid_name`, 409 `name_taken` when another in the Workspace has it. Without one it is named after its agent (`claude`, `claude-2`, …).",
         "operationId": "pane_create",
         "requestBody": {
           "content": {
@@ -1950,6 +2564,50 @@
           }
         },
         "summary": "One pane, with its live title, state and current folder."
+      },
+      "patch": {
+        "description": "Workspace has the name, 409 `no_agent` for a shell that never ran an agent. Sends `changed` for the pane, then for each channel it is in.",
+        "operationId": "pane_update",
+        "parameters": [
+          {
+            "description": "The entity's id.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/PaneId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PanePatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Pane"
+                }
+              }
+            },
+            "description": "successful operation"
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Renames the pane's agent (spec §14). 400 `invalid_name`, 409 `name_taken` when another in the"
       }
     },
     "/v1/panes/{id}/input": {
@@ -2674,6 +3332,52 @@
           }
         },
         "summary": "Archives a workspace; its panes and Links are kept. Refused (409 `panes_running`) while"
+      }
+    },
+    "/v1/workspaces/{id}/channels": {
+      "post": {
+        "description": "400 `invalid_name`, 409 `name_taken` (a channel's name is unique in its Workspace), and for a member those of `PUT /v1/channels/{id}/members/{pane}`.",
+        "operationId": "channel_create",
+        "parameters": [
+          {
+            "description": "The entity's id.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/WorkspaceId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewChannel"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Channel"
+                }
+              }
+            },
+            "description": "successful creation"
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Makes a channel in a Workspace, with its first members if any: all or nothing. Refusals:"
       }
     },
     "/v1/workspaces/{id}/links": {

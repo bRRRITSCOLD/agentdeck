@@ -4,6 +4,7 @@
 
 mod agents;
 mod auth;
+mod channels;
 mod daemon;
 mod folders;
 mod github_auth;

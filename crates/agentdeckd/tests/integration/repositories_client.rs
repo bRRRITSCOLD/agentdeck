@@ -299,6 +299,7 @@ mod suggestions {
             .into_inner();
         (daemon.client.pane_create())
             .body(NewPane {
+                name: None,
                 tab_id: tab.id,
                 kind: PaneKind::Shell,
                 agent: None,

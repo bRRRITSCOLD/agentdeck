@@ -68,6 +68,11 @@ id!(
     PaneId
 );
 
+id!(
+    /// A channel's id (`channels.id`, spec §14).
+    ChannelId
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;

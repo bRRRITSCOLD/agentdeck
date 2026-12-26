@@ -30,6 +30,54 @@ pub mod types {
             Default::default()
         }
     }
+    ///A named place in a Workspace where its agents and the user post (spec §14).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+    pub struct Channel {
+        ///When it was made.
+        pub created_at: ::std::string::String,
+        ///The channel's id.
+        pub id: agentdeck_core::ChannelId,
+        ///When something was last posted to it; null until then.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub last_post_at: ::std::option::Option<::std::string::String>,
+        ///The agents in it, in the order they joined. The user is in none.
+        pub members: ::std::vec::Vec<ChannelMember>,
+        ///Its name, without a `#`, unique in its Workspace.
+        pub name: ::std::string::String,
+        ///The Workspace it belongs to.
+        pub workspace_id: agentdeck_core::WorkspaceId,
+    }
+    impl Channel {
+        pub fn builder() -> builder::Channel {
+            Default::default()
+        }
+    }
+    ///An agent in a channel.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+    pub struct ChannelMember {
+        ///The agent's name.
+        pub name: ::std::string::String,
+        ///The agent's pane.
+        pub pane: agentdeck_core::PaneId,
+        ///Whether it posts or only listens.
+        pub role: agentdeck_core::ChannelRole,
+    }
+    impl ChannelMember {
+        pub fn builder() -> builder::ChannelMember {
+            Default::default()
+        }
+    }
+    ///`PATCH /v1/channels/{id}`.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+    pub struct ChannelPatch {
+        ///Its new name, as `POST /v1/workspaces/{id}/channels` takes one.
+        pub name: ::std::string::String,
+    }
+    impl ChannelPatch {
+        pub fn builder() -> builder::ChannelPatch {
+            Default::default()
+        }
+    }
     ///`POST /v1/github/device`: the code the user enters on GitHub to sign in.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
     pub struct DeviceSignIn {
@@ -366,6 +414,61 @@ pub mod types {
             Default::default()
         }
     }
+    ///`PUT /v1/channels/{id}/members/{pane}`.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+    pub struct MemberRole {
+        ///`member` when absent.
+        #[serde(default = "defaults::member_role_role")]
+        pub role: agentdeck_core::ChannelRole,
+    }
+    impl ::std::default::Default for MemberRole {
+        fn default() -> Self {
+            Self {
+                role: defaults::member_role_role(),
+            }
+        }
+    }
+    impl MemberRole {
+        pub fn builder() -> builder::MemberRole {
+            Default::default()
+        }
+    }
+    ///Something posted to a channel.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+    pub struct Message {
+        ///The agent's name when it posted, or `user`.
+        pub author: ::std::string::String,
+        ///The channel it was posted to.
+        pub channel_id: agentdeck_core::ChannelId,
+        ///When it was posted.
+        pub created_at: ::std::string::String,
+        ///A number: a later post's is higher.
+        pub id: i64,
+        ///The pane whose agent posted it; null for the user's, and once the pane is gone.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub pane: ::std::option::Option<agentdeck_core::PaneId>,
+        ///What was posted.
+        pub text: ::std::string::String,
+    }
+    impl Message {
+        pub fn builder() -> builder::Message {
+            Default::default()
+        }
+    }
+    ///`POST /v1/workspaces/{id}/channels`.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+    pub struct NewChannel {
+        ///The agents to join to it. None when absent.
+        #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
+        pub members: ::std::vec::Vec<NewMember>,
+        ///Its name, without a `#`: 1 to 32 of a-z, 0-9 and -, starting with a letter or a digit.
+        pub name: ::std::string::String,
+    }
+    impl NewChannel {
+        pub fn builder() -> builder::NewChannel {
+            Default::default()
+        }
+    }
     ///`POST /v1/workspaces/{id}/links`: the Repository to link, by name, or by GitHub's id with what the client holds of it.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
     pub struct NewLink {
@@ -389,6 +492,34 @@ pub mod types {
             Default::default()
         }
     }
+    ///An agent to join to a new channel.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+    pub struct NewMember {
+        ///The agent's pane.
+        pub pane: agentdeck_core::PaneId,
+        ///`member` when absent.
+        #[serde(default = "defaults::new_member_role")]
+        pub role: agentdeck_core::ChannelRole,
+    }
+    impl NewMember {
+        pub fn builder() -> builder::NewMember {
+            Default::default()
+        }
+    }
+    ///`POST /v1/channels/{id}/messages`.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+    pub struct NewMessage {
+        ///The posting agent's pane; absent for the user.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub pane: ::std::option::Option<agentdeck_core::PaneId>,
+        ///What to post: up to 16 KiB, not blank.
+        pub text: ::std::string::String,
+    }
+    impl NewMessage {
+        pub fn builder() -> builder::NewMessage {
+            Default::default()
+        }
+    }
     ///`POST /v1/panes`.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
     pub struct NewPane {
@@ -402,6 +533,9 @@ pub mod types {
         pub cwd: ::std::string::String,
         ///An agent or a shell.
         pub kind: agentdeck_core::PaneKind,
+        ///What to call an agent pane's agent: 1 to 32 of a-z, 0-9 and -, starting with a letter or a digit, unique in the Workspace and not `user`. Named after its agent when absent.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub name: ::std::option::Option<::std::string::String>,
         ///The tab to add it to. The caller places it in the tab's layout.
         pub tab_id: agentdeck_core::TabId,
     }
@@ -465,6 +599,9 @@ pub mod types {
         ///The agent a shell pane hosted last, once it has left and the shell is back: which one, and its session when the daemon found it. Null while the pane hosts an agent, before it hosted any, once its shell exits and after a daemon restart (spec §3, §7).
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub last_hosted: ::std::option::Option<LastHosted>,
+        ///Its agent's name (spec §14), unique in its Workspace: what channels and other agents call it. It stays with the pane until the user changes it; null for a shell that never ran an agent, and from a daemon before `API_VERSION` 34.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub name: ::std::option::Option<::std::string::String>,
         ///The agent's session id: chosen at launch for `claude`, found after launch for `codex` (null until Codex has written its session file).
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub session_id: ::std::option::Option<::std::string::String>,
@@ -494,6 +631,17 @@ pub mod types {
     }
     impl PaneInput {
         pub fn builder() -> builder::PaneInput {
+            Default::default()
+        }
+    }
+    ///`PATCH /v1/panes/{id}`.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+    pub struct PanePatch {
+        ///The agent's new name, as `POST /v1/panes` takes one.
+        pub name: ::std::string::String,
+    }
+    impl PanePatch {
+        pub fn builder() -> builder::PanePatch {
             Default::default()
         }
     }
@@ -559,6 +707,17 @@ pub mod types {
             value: ::std::string::String,
         ) -> ::std::result::Result<Self, self::error::ConversionError> {
             value.parse()
+        }
+    }
+    ///What `POST /v1/channels/{id}/messages` answers.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+    pub struct PostedMessage {
+        ///The post, as stored.
+        pub message: Message,
+    }
+    impl PostedMessage {
+        pub fn builder() -> builder::PostedMessage {
+            Default::default()
         }
     }
     ///`POST /v1/prs/close`: the pull requests to close on GitHub.
@@ -1205,6 +1364,226 @@ pub mod types {
             fn from(value: super::AppearanceSettings) -> Self {
                 Self {
                     theme: Ok(value.theme),
+                }
+            }
+        }
+        #[derive(Clone, Debug)]
+        pub struct Channel {
+            created_at: ::std::result::Result<::std::string::String, ::std::string::String>,
+            id: ::std::result::Result<agentdeck_core::ChannelId, ::std::string::String>,
+            last_post_at: ::std::result::Result<
+                ::std::option::Option<::std::string::String>,
+                ::std::string::String,
+            >,
+            members:
+                ::std::result::Result<::std::vec::Vec<super::ChannelMember>, ::std::string::String>,
+            name: ::std::result::Result<::std::string::String, ::std::string::String>,
+            workspace_id: ::std::result::Result<agentdeck_core::WorkspaceId, ::std::string::String>,
+        }
+        impl ::std::default::Default for Channel {
+            fn default() -> Self {
+                Self {
+                    created_at: Err("no value supplied for created_at".to_string()),
+                    id: Err("no value supplied for id".to_string()),
+                    last_post_at: Ok(Default::default()),
+                    members: Err("no value supplied for members".to_string()),
+                    name: Err("no value supplied for name".to_string()),
+                    workspace_id: Err("no value supplied for workspace_id".to_string()),
+                }
+            }
+        }
+        impl Channel {
+            pub fn created_at<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<::std::string::String>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.created_at = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for created_at: {e}"));
+                self
+            }
+            pub fn id<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<agentdeck_core::ChannelId>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.id = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for id: {e}"));
+                self
+            }
+            pub fn last_post_at<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.last_post_at = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for last_post_at: {e}"));
+                self
+            }
+            pub fn members<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<::std::vec::Vec<super::ChannelMember>>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.members = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for members: {e}"));
+                self
+            }
+            pub fn name<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<::std::string::String>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.name = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for name: {e}"));
+                self
+            }
+            pub fn workspace_id<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<agentdeck_core::WorkspaceId>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.workspace_id = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for workspace_id: {e}"));
+                self
+            }
+        }
+        impl ::std::convert::TryFrom<Channel> for super::Channel {
+            type Error = super::error::ConversionError;
+            fn try_from(
+                value: Channel,
+            ) -> ::std::result::Result<Self, super::error::ConversionError> {
+                Ok(Self {
+                    created_at: value.created_at?,
+                    id: value.id?,
+                    last_post_at: value.last_post_at?,
+                    members: value.members?,
+                    name: value.name?,
+                    workspace_id: value.workspace_id?,
+                })
+            }
+        }
+        impl ::std::convert::From<super::Channel> for Channel {
+            fn from(value: super::Channel) -> Self {
+                Self {
+                    created_at: Ok(value.created_at),
+                    id: Ok(value.id),
+                    last_post_at: Ok(value.last_post_at),
+                    members: Ok(value.members),
+                    name: Ok(value.name),
+                    workspace_id: Ok(value.workspace_id),
+                }
+            }
+        }
+        #[derive(Clone, Debug)]
+        pub struct ChannelMember {
+            name: ::std::result::Result<::std::string::String, ::std::string::String>,
+            pane: ::std::result::Result<agentdeck_core::PaneId, ::std::string::String>,
+            role: ::std::result::Result<agentdeck_core::ChannelRole, ::std::string::String>,
+        }
+        impl ::std::default::Default for ChannelMember {
+            fn default() -> Self {
+                Self {
+                    name: Err("no value supplied for name".to_string()),
+                    pane: Err("no value supplied for pane".to_string()),
+                    role: Err("no value supplied for role".to_string()),
+                }
+            }
+        }
+        impl ChannelMember {
+            pub fn name<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<::std::string::String>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.name = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for name: {e}"));
+                self
+            }
+            pub fn pane<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<agentdeck_core::PaneId>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.pane = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for pane: {e}"));
+                self
+            }
+            pub fn role<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<agentdeck_core::ChannelRole>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.role = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for role: {e}"));
+                self
+            }
+        }
+        impl ::std::convert::TryFrom<ChannelMember> for super::ChannelMember {
+            type Error = super::error::ConversionError;
+            fn try_from(
+                value: ChannelMember,
+            ) -> ::std::result::Result<Self, super::error::ConversionError> {
+                Ok(Self {
+                    name: value.name?,
+                    pane: value.pane?,
+                    role: value.role?,
+                })
+            }
+        }
+        impl ::std::convert::From<super::ChannelMember> for ChannelMember {
+            fn from(value: super::ChannelMember) -> Self {
+                Self {
+                    name: Ok(value.name),
+                    pane: Ok(value.pane),
+                    role: Ok(value.role),
+                }
+            }
+        }
+        #[derive(Clone, Debug)]
+        pub struct ChannelPatch {
+            name: ::std::result::Result<::std::string::String, ::std::string::String>,
+        }
+        impl ::std::default::Default for ChannelPatch {
+            fn default() -> Self {
+                Self {
+                    name: Err("no value supplied for name".to_string()),
+                }
+            }
+        }
+        impl ChannelPatch {
+            pub fn name<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<::std::string::String>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.name = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for name: {e}"));
+                self
+            }
+        }
+        impl ::std::convert::TryFrom<ChannelPatch> for super::ChannelPatch {
+            type Error = super::error::ConversionError;
+            fn try_from(
+                value: ChannelPatch,
+            ) -> ::std::result::Result<Self, super::error::ConversionError> {
+                Ok(Self { name: value.name? })
+            }
+        }
+        impl ::std::convert::From<super::ChannelPatch> for ChannelPatch {
+            fn from(value: super::ChannelPatch) -> Self {
+                Self {
+                    name: Ok(value.name),
                 }
             }
         }
@@ -1911,6 +2290,212 @@ pub mod types {
             }
         }
         #[derive(Clone, Debug)]
+        pub struct MemberRole {
+            role: ::std::result::Result<agentdeck_core::ChannelRole, ::std::string::String>,
+        }
+        impl ::std::default::Default for MemberRole {
+            fn default() -> Self {
+                Self {
+                    role: Ok(super::defaults::member_role_role()),
+                }
+            }
+        }
+        impl MemberRole {
+            pub fn role<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<agentdeck_core::ChannelRole>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.role = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for role: {e}"));
+                self
+            }
+        }
+        impl ::std::convert::TryFrom<MemberRole> for super::MemberRole {
+            type Error = super::error::ConversionError;
+            fn try_from(
+                value: MemberRole,
+            ) -> ::std::result::Result<Self, super::error::ConversionError> {
+                Ok(Self { role: value.role? })
+            }
+        }
+        impl ::std::convert::From<super::MemberRole> for MemberRole {
+            fn from(value: super::MemberRole) -> Self {
+                Self {
+                    role: Ok(value.role),
+                }
+            }
+        }
+        #[derive(Clone, Debug)]
+        pub struct Message {
+            author: ::std::result::Result<::std::string::String, ::std::string::String>,
+            channel_id: ::std::result::Result<agentdeck_core::ChannelId, ::std::string::String>,
+            created_at: ::std::result::Result<::std::string::String, ::std::string::String>,
+            id: ::std::result::Result<i64, ::std::string::String>,
+            pane: ::std::result::Result<
+                ::std::option::Option<agentdeck_core::PaneId>,
+                ::std::string::String,
+            >,
+            text: ::std::result::Result<::std::string::String, ::std::string::String>,
+        }
+        impl ::std::default::Default for Message {
+            fn default() -> Self {
+                Self {
+                    author: Err("no value supplied for author".to_string()),
+                    channel_id: Err("no value supplied for channel_id".to_string()),
+                    created_at: Err("no value supplied for created_at".to_string()),
+                    id: Err("no value supplied for id".to_string()),
+                    pane: Ok(Default::default()),
+                    text: Err("no value supplied for text".to_string()),
+                }
+            }
+        }
+        impl Message {
+            pub fn author<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<::std::string::String>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.author = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for author: {e}"));
+                self
+            }
+            pub fn channel_id<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<agentdeck_core::ChannelId>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.channel_id = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for channel_id: {e}"));
+                self
+            }
+            pub fn created_at<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<::std::string::String>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.created_at = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for created_at: {e}"));
+                self
+            }
+            pub fn id<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<i64>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.id = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for id: {e}"));
+                self
+            }
+            pub fn pane<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<::std::option::Option<agentdeck_core::PaneId>>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.pane = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for pane: {e}"));
+                self
+            }
+            pub fn text<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<::std::string::String>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.text = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for text: {e}"));
+                self
+            }
+        }
+        impl ::std::convert::TryFrom<Message> for super::Message {
+            type Error = super::error::ConversionError;
+            fn try_from(
+                value: Message,
+            ) -> ::std::result::Result<Self, super::error::ConversionError> {
+                Ok(Self {
+                    author: value.author?,
+                    channel_id: value.channel_id?,
+                    created_at: value.created_at?,
+                    id: value.id?,
+                    pane: value.pane?,
+                    text: value.text?,
+                })
+            }
+        }
+        impl ::std::convert::From<super::Message> for Message {
+            fn from(value: super::Message) -> Self {
+                Self {
+                    author: Ok(value.author),
+                    channel_id: Ok(value.channel_id),
+                    created_at: Ok(value.created_at),
+                    id: Ok(value.id),
+                    pane: Ok(value.pane),
+                    text: Ok(value.text),
+                }
+            }
+        }
+        #[derive(Clone, Debug)]
+        pub struct NewChannel {
+            members:
+                ::std::result::Result<::std::vec::Vec<super::NewMember>, ::std::string::String>,
+            name: ::std::result::Result<::std::string::String, ::std::string::String>,
+        }
+        impl ::std::default::Default for NewChannel {
+            fn default() -> Self {
+                Self {
+                    members: Ok(Default::default()),
+                    name: Err("no value supplied for name".to_string()),
+                }
+            }
+        }
+        impl NewChannel {
+            pub fn members<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<::std::vec::Vec<super::NewMember>>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.members = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for members: {e}"));
+                self
+            }
+            pub fn name<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<::std::string::String>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.name = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for name: {e}"));
+                self
+            }
+        }
+        impl ::std::convert::TryFrom<NewChannel> for super::NewChannel {
+            type Error = super::error::ConversionError;
+            fn try_from(
+                value: NewChannel,
+            ) -> ::std::result::Result<Self, super::error::ConversionError> {
+                Ok(Self {
+                    members: value.members?,
+                    name: value.name?,
+                })
+            }
+        }
+        impl ::std::convert::From<super::NewChannel> for NewChannel {
+            fn from(value: super::NewChannel) -> Self {
+                Self {
+                    members: Ok(value.members),
+                    name: Ok(value.name),
+                }
+            }
+        }
+        #[derive(Clone, Debug)]
         pub struct NewLink {
             archived: ::std::result::Result<::std::option::Option<bool>, ::std::string::String>,
             id: ::std::result::Result<
@@ -2014,6 +2599,117 @@ pub mod types {
             }
         }
         #[derive(Clone, Debug)]
+        pub struct NewMember {
+            pane: ::std::result::Result<agentdeck_core::PaneId, ::std::string::String>,
+            role: ::std::result::Result<agentdeck_core::ChannelRole, ::std::string::String>,
+        }
+        impl ::std::default::Default for NewMember {
+            fn default() -> Self {
+                Self {
+                    pane: Err("no value supplied for pane".to_string()),
+                    role: Ok(super::defaults::new_member_role()),
+                }
+            }
+        }
+        impl NewMember {
+            pub fn pane<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<agentdeck_core::PaneId>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.pane = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for pane: {e}"));
+                self
+            }
+            pub fn role<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<agentdeck_core::ChannelRole>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.role = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for role: {e}"));
+                self
+            }
+        }
+        impl ::std::convert::TryFrom<NewMember> for super::NewMember {
+            type Error = super::error::ConversionError;
+            fn try_from(
+                value: NewMember,
+            ) -> ::std::result::Result<Self, super::error::ConversionError> {
+                Ok(Self {
+                    pane: value.pane?,
+                    role: value.role?,
+                })
+            }
+        }
+        impl ::std::convert::From<super::NewMember> for NewMember {
+            fn from(value: super::NewMember) -> Self {
+                Self {
+                    pane: Ok(value.pane),
+                    role: Ok(value.role),
+                }
+            }
+        }
+        #[derive(Clone, Debug)]
+        pub struct NewMessage {
+            pane: ::std::result::Result<
+                ::std::option::Option<agentdeck_core::PaneId>,
+                ::std::string::String,
+            >,
+            text: ::std::result::Result<::std::string::String, ::std::string::String>,
+        }
+        impl ::std::default::Default for NewMessage {
+            fn default() -> Self {
+                Self {
+                    pane: Ok(Default::default()),
+                    text: Err("no value supplied for text".to_string()),
+                }
+            }
+        }
+        impl NewMessage {
+            pub fn pane<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<::std::option::Option<agentdeck_core::PaneId>>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.pane = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for pane: {e}"));
+                self
+            }
+            pub fn text<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<::std::string::String>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.text = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for text: {e}"));
+                self
+            }
+        }
+        impl ::std::convert::TryFrom<NewMessage> for super::NewMessage {
+            type Error = super::error::ConversionError;
+            fn try_from(
+                value: NewMessage,
+            ) -> ::std::result::Result<Self, super::error::ConversionError> {
+                Ok(Self {
+                    pane: value.pane?,
+                    text: value.text?,
+                })
+            }
+        }
+        impl ::std::convert::From<super::NewMessage> for NewMessage {
+            fn from(value: super::NewMessage) -> Self {
+                Self {
+                    pane: Ok(value.pane),
+                    text: Ok(value.text),
+                }
+            }
+        }
+        #[derive(Clone, Debug)]
         pub struct NewPane {
             agent: ::std::result::Result<
                 ::std::option::Option<agentdeck_core::Agent>,
@@ -2025,6 +2721,10 @@ pub mod types {
             >,
             cwd: ::std::result::Result<::std::string::String, ::std::string::String>,
             kind: ::std::result::Result<agentdeck_core::PaneKind, ::std::string::String>,
+            name: ::std::result::Result<
+                ::std::option::Option<::std::string::String>,
+                ::std::string::String,
+            >,
             tab_id: ::std::result::Result<agentdeck_core::TabId, ::std::string::String>,
         }
         impl ::std::default::Default for NewPane {
@@ -2034,6 +2734,7 @@ pub mod types {
                     argv: Ok(Default::default()),
                     cwd: Err("no value supplied for cwd".to_string()),
                     kind: Err("no value supplied for kind".to_string()),
+                    name: Ok(Default::default()),
                     tab_id: Err("no value supplied for tab_id".to_string()),
                 }
             }
@@ -2081,6 +2782,16 @@ pub mod types {
                     .map_err(|e| format!("error converting supplied value for kind: {e}"));
                 self
             }
+            pub fn name<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.name = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for name: {e}"));
+                self
+            }
             pub fn tab_id<T>(mut self, value: T) -> Self
             where
                 T: ::std::convert::TryInto<agentdeck_core::TabId>,
@@ -2102,6 +2813,7 @@ pub mod types {
                     argv: value.argv?,
                     cwd: value.cwd?,
                     kind: value.kind?,
+                    name: value.name?,
                     tab_id: value.tab_id?,
                 })
             }
@@ -2113,6 +2825,7 @@ pub mod types {
                     argv: Ok(value.argv),
                     cwd: Ok(value.cwd),
                     kind: Ok(value.kind),
+                    name: Ok(value.name),
                     tab_id: Ok(value.tab_id),
                 }
             }
@@ -2255,6 +2968,10 @@ pub mod types {
                 ::std::option::Option<super::LastHosted>,
                 ::std::string::String,
             >,
+            name: ::std::result::Result<
+                ::std::option::Option<::std::string::String>,
+                ::std::string::String,
+            >,
             session_id: ::std::result::Result<
                 ::std::option::Option<::std::string::String>,
                 ::std::string::String,
@@ -2276,6 +2993,7 @@ pub mod types {
                     id: Err("no value supplied for id".to_string()),
                     kind: Err("no value supplied for kind".to_string()),
                     last_hosted: Ok(Default::default()),
+                    name: Ok(Default::default()),
                     session_id: Ok(Default::default()),
                     state: Err("no value supplied for state".to_string()),
                     tab_id: Err("no value supplied for tab_id".to_string()),
@@ -2384,6 +3102,16 @@ pub mod types {
                     .map_err(|e| format!("error converting supplied value for last_hosted: {e}"));
                 self
             }
+            pub fn name<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.name = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for name: {e}"));
+                self
+            }
             pub fn session_id<T>(mut self, value: T) -> Self
             where
                 T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
@@ -2439,6 +3167,7 @@ pub mod types {
                     id: value.id?,
                     kind: value.kind?,
                     last_hosted: value.last_hosted?,
+                    name: value.name?,
                     session_id: value.session_id?,
                     state: value.state?,
                     tab_id: value.tab_id?,
@@ -2459,6 +3188,7 @@ pub mod types {
                     id: Ok(value.id),
                     kind: Ok(value.kind),
                     last_hosted: Ok(value.last_hosted),
+                    name: Ok(value.name),
                     session_id: Ok(value.session_id),
                     state: Ok(value.state),
                     tab_id: Ok(value.tab_id),
@@ -2535,6 +3265,44 @@ pub mod types {
             }
         }
         #[derive(Clone, Debug)]
+        pub struct PanePatch {
+            name: ::std::result::Result<::std::string::String, ::std::string::String>,
+        }
+        impl ::std::default::Default for PanePatch {
+            fn default() -> Self {
+                Self {
+                    name: Err("no value supplied for name".to_string()),
+                }
+            }
+        }
+        impl PanePatch {
+            pub fn name<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<::std::string::String>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.name = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for name: {e}"));
+                self
+            }
+        }
+        impl ::std::convert::TryFrom<PanePatch> for super::PanePatch {
+            type Error = super::error::ConversionError;
+            fn try_from(
+                value: PanePatch,
+            ) -> ::std::result::Result<Self, super::error::ConversionError> {
+                Ok(Self { name: value.name? })
+            }
+        }
+        impl ::std::convert::From<super::PanePatch> for PanePatch {
+            fn from(value: super::PanePatch) -> Self {
+                Self {
+                    name: Ok(value.name),
+                }
+            }
+        }
+        #[derive(Clone, Debug)]
         pub struct PaneRespawn {
             run: ::std::result::Result<super::PaneRun, ::std::string::String>,
         }
@@ -2568,6 +3336,46 @@ pub mod types {
         impl ::std::convert::From<super::PaneRespawn> for PaneRespawn {
             fn from(value: super::PaneRespawn) -> Self {
                 Self { run: Ok(value.run) }
+            }
+        }
+        #[derive(Clone, Debug)]
+        pub struct PostedMessage {
+            message: ::std::result::Result<super::Message, ::std::string::String>,
+        }
+        impl ::std::default::Default for PostedMessage {
+            fn default() -> Self {
+                Self {
+                    message: Err("no value supplied for message".to_string()),
+                }
+            }
+        }
+        impl PostedMessage {
+            pub fn message<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<super::Message>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.message = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for message: {e}"));
+                self
+            }
+        }
+        impl ::std::convert::TryFrom<PostedMessage> for super::PostedMessage {
+            type Error = super::error::ConversionError;
+            fn try_from(
+                value: PostedMessage,
+            ) -> ::std::result::Result<Self, super::error::ConversionError> {
+                Ok(Self {
+                    message: value.message?,
+                })
+            }
+        }
+        impl ::std::convert::From<super::PostedMessage> for PostedMessage {
+            fn from(value: super::PostedMessage) -> Self {
+                Self {
+                    message: Ok(value.message),
+                }
             }
         }
         #[derive(Clone, Debug)]
@@ -4130,6 +4938,12 @@ pub mod types {
     }
     /// Generation of default values for serde.
     pub mod defaults {
+        pub(super) fn member_role_role() -> agentdeck_core::ChannelRole {
+            ::serde_json::from_str::<agentdeck_core::ChannelRole>("\"member\"").unwrap()
+        }
+        pub(super) fn new_member_role() -> agentdeck_core::ChannelRole {
+            ::serde_json::from_str::<agentdeck_core::ChannelRole>("\"member\"").unwrap()
+        }
         pub(super) fn pane_input_when() -> super::InputWhen {
             super::InputWhen::Now
         }
@@ -4218,6 +5032,150 @@ impl ClientInfo<()> for Client {
 }
 impl ClientHooks<()> for &Client {}
 impl Client {
+    ///Every channel, or those of the Workspace `workspace` names, by Workspace (oldest first)
+    ///
+    ///then name. A Workspace that doesn't exist is 400 `unknown_workspace`.
+    ///
+    ///Sends a `GET` request to `/v1/channels`
+    ///
+    ///Arguments:
+    ///- `workspace`: Only this Workspace's channels.
+    ///```ignore
+    ///let response = client.channel_list()
+    ///    .workspace(workspace)
+    ///    .send()
+    ///    .await;
+    ///```
+    pub fn channel_list(&self) -> builder::ChannelList<'_> {
+        builder::ChannelList::new(self)
+    }
+    ///One channel, with its members
+    ///
+    ///Sends a `GET` request to `/v1/channels/{id}`
+    ///
+    ///Arguments:
+    ///- `id`: The entity's id.
+    ///```ignore
+    ///let response = client.channel_get()
+    ///    .id(id)
+    ///    .send()
+    ///    .await;
+    ///```
+    pub fn channel_get(&self) -> builder::ChannelGet<'_> {
+        builder::ChannelGet::new(self)
+    }
+    ///Deletes a channel with its members and its history
+    ///
+    ///Sends a `DELETE` request to `/v1/channels/{id}`
+    ///
+    ///Arguments:
+    ///- `id`: The entity's id.
+    ///```ignore
+    ///let response = client.channel_delete()
+    ///    .id(id)
+    ///    .send()
+    ///    .await;
+    ///```
+    pub fn channel_delete(&self) -> builder::ChannelDelete<'_> {
+        builder::ChannelDelete::new(self)
+    }
+    ///Renames a channel. 400 `invalid_name`, 409 `name_taken`
+    ///
+    ///Sends a `PATCH` request to `/v1/channels/{id}`
+    ///
+    ///Arguments:
+    ///- `id`: The entity's id.
+    ///- `body`
+    ///```ignore
+    ///let response = client.channel_update()
+    ///    .id(id)
+    ///    .body(body)
+    ///    .send()
+    ///    .await;
+    ///```
+    pub fn channel_update(&self) -> builder::ChannelUpdate<'_> {
+        builder::ChannelUpdate::new(self)
+    }
+    ///Joins a pane's agent to a channel, or changes its role in it. The pane is one of the
+    ///
+    ///channel's Workspace (400 `unknown_pane`) that has an agent, running or exited, or hosts one (409 `no_agent`). An agent that joins isn't sent what was posted before.
+    ///
+    ///Sends a `PUT` request to `/v1/channels/{id}/members/{pane}`
+    ///
+    ///Arguments:
+    ///- `id`: The channel's id.
+    ///- `pane`: The member's pane.
+    ///- `body`
+    ///```ignore
+    ///let response = client.channel_member_put()
+    ///    .id(id)
+    ///    .pane(pane)
+    ///    .body(body)
+    ///    .send()
+    ///    .await;
+    ///```
+    pub fn channel_member_put(&self) -> builder::ChannelMemberPut<'_> {
+        builder::ChannelMemberPut::new(self)
+    }
+    ///Takes a pane's agent out of a channel; 404 `not_found` when it isn't in it. What it posted
+    ///
+    ///stays.
+    ///
+    ///Sends a `DELETE` request to `/v1/channels/{id}/members/{pane}`
+    ///
+    ///Arguments:
+    ///- `id`: The channel's id.
+    ///- `pane`: The member's pane.
+    ///```ignore
+    ///let response = client.channel_member_delete()
+    ///    .id(id)
+    ///    .pane(pane)
+    ///    .send()
+    ///    .await;
+    ///```
+    pub fn channel_member_delete(&self) -> builder::ChannelMemberDelete<'_> {
+        builder::ChannelMemberDelete::new(self)
+    }
+    ///A channel's newest messages, oldest first: `limit` of them (50 when absent, 200 at most)
+    ///
+    ///only those older than the message `before` when given, so a page's first id gets the page before it.
+    ///
+    ///Sends a `GET` request to `/v1/channels/{id}/messages`
+    ///
+    ///Arguments:
+    ///- `id`: The entity's id.
+    ///- `before`: Only messages older than this one.
+    ///- `limit`: At most this many of the newest: 50 when absent, 200 at most.
+    ///```ignore
+    ///let response = client.channel_messages()
+    ///    .id(id)
+    ///    .before(before)
+    ///    .limit(limit)
+    ///    .send()
+    ///    .await;
+    ///```
+    pub fn channel_messages(&self) -> builder::ChannelMessages<'_> {
+        builder::ChannelMessages::new(self)
+    }
+    ///Posts to a channel, as the agent in `pane`, or as the user without one. The post is stored
+    ///
+    ///before this answers. Refusals: 400 `invalid_message` (blank, or over 16 KiB) and `unknown_pane`; 409 `not_member`, `listen_only`, `no_agent` (a shell that hosts no agent now) and `archived` (the channel's Workspace is).
+    ///
+    ///Sends a `POST` request to `/v1/channels/{id}/messages`
+    ///
+    ///Arguments:
+    ///- `id`: The entity's id.
+    ///- `body`
+    ///```ignore
+    ///let response = client.channel_post()
+    ///    .id(id)
+    ///    .body(body)
+    ///    .send()
+    ///    .await;
+    ///```
+    pub fn channel_post(&self) -> builder::ChannelPost<'_> {
+        builder::ChannelPost::new(self)
+    }
     ///Where the GitHub token comes from, whose it is and what it may do, and whether an OAuth
     ///
     ///client ID is set. Never the token or the client ID.
@@ -4372,6 +5330,8 @@ impl Client {
     ///
     ///`claude` and `codex` panes start with no prompt: an agent reads its own CLAUDE.md or AGENTS.md, and work reaches it by pasting or `input`. Claude Code starts on a session id agentdeck chooses; a Codex pane's is found once Codex writes its session file, and `session_id` is set then.
     ///
+    ///An agent pane's `name` is its agent's: 400 `invalid_name`, 409 `name_taken` when another in the Workspace has it. Without one it is named after its agent (`claude`, `claude-2`, …).
+    ///
     ///Sends a `POST` request to `/v1/panes`
     ///
     ///```ignore
@@ -4416,6 +5376,25 @@ impl Client {
     ///```
     pub fn pane_delete(&self) -> builder::PaneDelete<'_> {
         builder::PaneDelete::new(self)
+    }
+    ///Renames the pane's agent (spec §14). 400 `invalid_name`, 409 `name_taken` when another in the
+    ///
+    ///Workspace has the name, 409 `no_agent` for a shell that never ran an agent. Sends `changed` for the pane, then for each channel it is in.
+    ///
+    ///Sends a `PATCH` request to `/v1/panes/{id}`
+    ///
+    ///Arguments:
+    ///- `id`: The entity's id.
+    ///- `body`
+    ///```ignore
+    ///let response = client.pane_update()
+    ///    .id(id)
+    ///    .body(body)
+    ///    .send()
+    ///    .await;
+    ///```
+    pub fn pane_update(&self) -> builder::PaneUpdate<'_> {
+        builder::PaneUpdate::new(self)
     }
     ///Types text into the pane, as is or submitted (`submit`), now or once it is idle or done
     ///
@@ -4748,6 +5727,25 @@ impl Client {
     pub fn workspace_archive(&self) -> builder::WorkspaceArchive<'_> {
         builder::WorkspaceArchive::new(self)
     }
+    ///Makes a channel in a Workspace, with its first members if any: all or nothing. Refusals:
+    ///
+    ///400 `invalid_name`, 409 `name_taken` (a channel's name is unique in its Workspace), and for a member those of `PUT /v1/channels/{id}/members/{pane}`.
+    ///
+    ///Sends a `POST` request to `/v1/workspaces/{id}/channels`
+    ///
+    ///Arguments:
+    ///- `id`: The entity's id.
+    ///- `body`
+    ///```ignore
+    ///let response = client.channel_create()
+    ///    .id(id)
+    ///    .body(body)
+    ///    .send()
+    ///    .await;
+    ///```
+    pub fn channel_create(&self) -> builder::ChannelCreate<'_> {
+        builder::ChannelCreate::new(self)
+    }
     ///Links the Workspace to a Repository and answers the Repository with every Workspace that
     ///
     ///links it. By name, a Repository agentdeck doesn't know by that name is looked up on GitHub first and stored, as `GET /v1/repositories/resolve` does; one GitHub doesn't show the sign-in is 400 `unknown_repository` and nothing is linked. With `id`, GitHub is never asked: the Repository kept with that id is linked, or, when none is, it is stored from what the client sent, so Undo after an unlink works signed out. Linking a pair already linked changes nothing. A Workspace that doesn't exist is 404 `not_found`. Sends `changed` for the Repository, then the Workspace, when the Link is new.
@@ -4860,6 +5858,681 @@ pub mod builder {
         ByteStream, ClientHooks, ClientInfo, Error, OperationInfo, RequestBuilderExt,
         ResponseValue, encode_path,
     };
+    ///Builder for [`Client::channel_list`]
+    ///
+    ///[`Client::channel_list`]: super::Client::channel_list
+    #[derive(Debug, Clone)]
+    pub struct ChannelList<'a> {
+        client: &'a super::Client,
+        workspace: Result<Option<agentdeck_core::WorkspaceId>, String>,
+    }
+    impl<'a> ChannelList<'a> {
+        pub fn new(client: &'a super::Client) -> Self {
+            Self {
+                client: client,
+                workspace: Ok(None),
+            }
+        }
+        pub fn workspace<V>(mut self, value: V) -> Self
+        where
+            V: std::convert::TryInto<agentdeck_core::WorkspaceId>,
+        {
+            self.workspace = value.try_into().map(Some).map_err(|_| {
+                "conversion to `agentdeck_core :: WorkspaceId` for workspace failed".to_string()
+            });
+            self
+        }
+        ///Sends a `GET` request to `/v1/channels`
+        pub async fn send(
+            self,
+        ) -> Result<ResponseValue<::std::vec::Vec<types::Channel>>, Error<types::Error>> {
+            let Self { client, workspace } = self;
+            let workspace = workspace.map_err(Error::InvalidRequest)?;
+            let url = format!("{}/v1/channels", client.baseurl,);
+            let mut header_map = ::reqwest::header::HeaderMap::with_capacity(1usize);
+            header_map.append(
+                ::reqwest::header::HeaderName::from_static("api-version"),
+                ::reqwest::header::HeaderValue::from_static(super::Client::api_version()),
+            );
+            #[allow(unused_mut)]
+            let mut request = client
+                .client
+                .get(url)
+                .header(
+                    ::reqwest::header::ACCEPT,
+                    ::reqwest::header::HeaderValue::from_static("application/json"),
+                )
+                .query(&progenitor_client::QueryParam::new("workspace", &workspace))
+                .headers(header_map)
+                .build()?;
+            let info = OperationInfo {
+                operation_id: "channel_list",
+            };
+            client.pre(&mut request, &info).await?;
+            let result = client.exec(request, &info).await;
+            client.post(&result, &info).await?;
+            let response = result?;
+            match response.status().as_u16() {
+                200u16 => ResponseValue::from_response(response).await,
+                400u16..=499u16 => Err(Error::ErrorResponse(
+                    ResponseValue::from_response(response).await?,
+                )),
+                500u16..=599u16 => Err(Error::ErrorResponse(
+                    ResponseValue::from_response(response).await?,
+                )),
+                _ => Err(Error::UnexpectedResponse(response)),
+            }
+        }
+    }
+    ///Builder for [`Client::channel_get`]
+    ///
+    ///[`Client::channel_get`]: super::Client::channel_get
+    #[derive(Debug, Clone)]
+    pub struct ChannelGet<'a> {
+        client: &'a super::Client,
+        id: Result<agentdeck_core::ChannelId, String>,
+    }
+    impl<'a> ChannelGet<'a> {
+        pub fn new(client: &'a super::Client) -> Self {
+            Self {
+                client: client,
+                id: Err("id was not initialized".to_string()),
+            }
+        }
+        pub fn id<V>(mut self, value: V) -> Self
+        where
+            V: std::convert::TryInto<agentdeck_core::ChannelId>,
+        {
+            self.id = value.try_into().map_err(|_| {
+                "conversion to `agentdeck_core :: ChannelId` for id failed".to_string()
+            });
+            self
+        }
+        ///Sends a `GET` request to `/v1/channels/{id}`
+        pub async fn send(self) -> Result<ResponseValue<types::Channel>, Error<types::Error>> {
+            let Self { client, id } = self;
+            let id = id.map_err(Error::InvalidRequest)?;
+            let url = format!(
+                "{}/v1/channels/{}",
+                client.baseurl,
+                encode_path(&id.to_string()),
+            );
+            let mut header_map = ::reqwest::header::HeaderMap::with_capacity(1usize);
+            header_map.append(
+                ::reqwest::header::HeaderName::from_static("api-version"),
+                ::reqwest::header::HeaderValue::from_static(super::Client::api_version()),
+            );
+            #[allow(unused_mut)]
+            let mut request = client
+                .client
+                .get(url)
+                .header(
+                    ::reqwest::header::ACCEPT,
+                    ::reqwest::header::HeaderValue::from_static("application/json"),
+                )
+                .headers(header_map)
+                .build()?;
+            let info = OperationInfo {
+                operation_id: "channel_get",
+            };
+            client.pre(&mut request, &info).await?;
+            let result = client.exec(request, &info).await;
+            client.post(&result, &info).await?;
+            let response = result?;
+            match response.status().as_u16() {
+                200u16 => ResponseValue::from_response(response).await,
+                400u16..=499u16 => Err(Error::ErrorResponse(
+                    ResponseValue::from_response(response).await?,
+                )),
+                500u16..=599u16 => Err(Error::ErrorResponse(
+                    ResponseValue::from_response(response).await?,
+                )),
+                _ => Err(Error::UnexpectedResponse(response)),
+            }
+        }
+    }
+    ///Builder for [`Client::channel_delete`]
+    ///
+    ///[`Client::channel_delete`]: super::Client::channel_delete
+    #[derive(Debug, Clone)]
+    pub struct ChannelDelete<'a> {
+        client: &'a super::Client,
+        id: Result<agentdeck_core::ChannelId, String>,
+    }
+    impl<'a> ChannelDelete<'a> {
+        pub fn new(client: &'a super::Client) -> Self {
+            Self {
+                client: client,
+                id: Err("id was not initialized".to_string()),
+            }
+        }
+        pub fn id<V>(mut self, value: V) -> Self
+        where
+            V: std::convert::TryInto<agentdeck_core::ChannelId>,
+        {
+            self.id = value.try_into().map_err(|_| {
+                "conversion to `agentdeck_core :: ChannelId` for id failed".to_string()
+            });
+            self
+        }
+        ///Sends a `DELETE` request to `/v1/channels/{id}`
+        pub async fn send(self) -> Result<ResponseValue<()>, Error<types::Error>> {
+            let Self { client, id } = self;
+            let id = id.map_err(Error::InvalidRequest)?;
+            let url = format!(
+                "{}/v1/channels/{}",
+                client.baseurl,
+                encode_path(&id.to_string()),
+            );
+            let mut header_map = ::reqwest::header::HeaderMap::with_capacity(1usize);
+            header_map.append(
+                ::reqwest::header::HeaderName::from_static("api-version"),
+                ::reqwest::header::HeaderValue::from_static(super::Client::api_version()),
+            );
+            #[allow(unused_mut)]
+            let mut request = client
+                .client
+                .delete(url)
+                .header(
+                    ::reqwest::header::ACCEPT,
+                    ::reqwest::header::HeaderValue::from_static("application/json"),
+                )
+                .headers(header_map)
+                .build()?;
+            let info = OperationInfo {
+                operation_id: "channel_delete",
+            };
+            client.pre(&mut request, &info).await?;
+            let result = client.exec(request, &info).await;
+            client.post(&result, &info).await?;
+            let response = result?;
+            match response.status().as_u16() {
+                204u16 => Ok(ResponseValue::empty(response)),
+                400u16..=499u16 => Err(Error::ErrorResponse(
+                    ResponseValue::from_response(response).await?,
+                )),
+                500u16..=599u16 => Err(Error::ErrorResponse(
+                    ResponseValue::from_response(response).await?,
+                )),
+                _ => Err(Error::UnexpectedResponse(response)),
+            }
+        }
+    }
+    ///Builder for [`Client::channel_update`]
+    ///
+    ///[`Client::channel_update`]: super::Client::channel_update
+    #[derive(Debug, Clone)]
+    pub struct ChannelUpdate<'a> {
+        client: &'a super::Client,
+        id: Result<agentdeck_core::ChannelId, String>,
+        body: Result<types::builder::ChannelPatch, String>,
+    }
+    impl<'a> ChannelUpdate<'a> {
+        pub fn new(client: &'a super::Client) -> Self {
+            Self {
+                client: client,
+                id: Err("id was not initialized".to_string()),
+                body: Ok(::std::default::Default::default()),
+            }
+        }
+        pub fn id<V>(mut self, value: V) -> Self
+        where
+            V: std::convert::TryInto<agentdeck_core::ChannelId>,
+        {
+            self.id = value.try_into().map_err(|_| {
+                "conversion to `agentdeck_core :: ChannelId` for id failed".to_string()
+            });
+            self
+        }
+        pub fn body<V>(mut self, value: V) -> Self
+        where
+            V: std::convert::TryInto<types::ChannelPatch>,
+            <V as std::convert::TryInto<types::ChannelPatch>>::Error: std::fmt::Display,
+        {
+            self.body = value
+                .try_into()
+                .map(From::from)
+                .map_err(|s| format!("conversion to `ChannelPatch` for body failed: {}", s));
+            self
+        }
+        pub fn body_map<F>(mut self, f: F) -> Self
+        where
+            F: std::ops::FnOnce(types::builder::ChannelPatch) -> types::builder::ChannelPatch,
+        {
+            self.body = self.body.map(f);
+            self
+        }
+        ///Sends a `PATCH` request to `/v1/channels/{id}`
+        pub async fn send(self) -> Result<ResponseValue<types::Channel>, Error<types::Error>> {
+            let Self { client, id, body } = self;
+            let id = id.map_err(Error::InvalidRequest)?;
+            let body = body
+                .and_then(|v| types::ChannelPatch::try_from(v).map_err(|e| e.to_string()))
+                .map_err(Error::InvalidRequest)?;
+            let url = format!(
+                "{}/v1/channels/{}",
+                client.baseurl,
+                encode_path(&id.to_string()),
+            );
+            let mut header_map = ::reqwest::header::HeaderMap::with_capacity(1usize);
+            header_map.append(
+                ::reqwest::header::HeaderName::from_static("api-version"),
+                ::reqwest::header::HeaderValue::from_static(super::Client::api_version()),
+            );
+            #[allow(unused_mut)]
+            let mut request = client
+                .client
+                .patch(url)
+                .header(
+                    ::reqwest::header::ACCEPT,
+                    ::reqwest::header::HeaderValue::from_static("application/json"),
+                )
+                .json(&body)
+                .headers(header_map)
+                .build()?;
+            let info = OperationInfo {
+                operation_id: "channel_update",
+            };
+            client.pre(&mut request, &info).await?;
+            let result = client.exec(request, &info).await;
+            client.post(&result, &info).await?;
+            let response = result?;
+            match response.status().as_u16() {
+                200u16 => ResponseValue::from_response(response).await,
+                400u16..=499u16 => Err(Error::ErrorResponse(
+                    ResponseValue::from_response(response).await?,
+                )),
+                500u16..=599u16 => Err(Error::ErrorResponse(
+                    ResponseValue::from_response(response).await?,
+                )),
+                _ => Err(Error::UnexpectedResponse(response)),
+            }
+        }
+    }
+    ///Builder for [`Client::channel_member_put`]
+    ///
+    ///[`Client::channel_member_put`]: super::Client::channel_member_put
+    #[derive(Debug, Clone)]
+    pub struct ChannelMemberPut<'a> {
+        client: &'a super::Client,
+        id: Result<agentdeck_core::ChannelId, String>,
+        pane: Result<agentdeck_core::PaneId, String>,
+        body: Result<types::builder::MemberRole, String>,
+    }
+    impl<'a> ChannelMemberPut<'a> {
+        pub fn new(client: &'a super::Client) -> Self {
+            Self {
+                client: client,
+                id: Err("id was not initialized".to_string()),
+                pane: Err("pane was not initialized".to_string()),
+                body: Ok(::std::default::Default::default()),
+            }
+        }
+        pub fn id<V>(mut self, value: V) -> Self
+        where
+            V: std::convert::TryInto<agentdeck_core::ChannelId>,
+        {
+            self.id = value.try_into().map_err(|_| {
+                "conversion to `agentdeck_core :: ChannelId` for id failed".to_string()
+            });
+            self
+        }
+        pub fn pane<V>(mut self, value: V) -> Self
+        where
+            V: std::convert::TryInto<agentdeck_core::PaneId>,
+        {
+            self.pane = value.try_into().map_err(|_| {
+                "conversion to `agentdeck_core :: PaneId` for pane failed".to_string()
+            });
+            self
+        }
+        pub fn body<V>(mut self, value: V) -> Self
+        where
+            V: std::convert::TryInto<types::MemberRole>,
+            <V as std::convert::TryInto<types::MemberRole>>::Error: std::fmt::Display,
+        {
+            self.body = value
+                .try_into()
+                .map(From::from)
+                .map_err(|s| format!("conversion to `MemberRole` for body failed: {}", s));
+            self
+        }
+        pub fn body_map<F>(mut self, f: F) -> Self
+        where
+            F: std::ops::FnOnce(types::builder::MemberRole) -> types::builder::MemberRole,
+        {
+            self.body = self.body.map(f);
+            self
+        }
+        ///Sends a `PUT` request to `/v1/channels/{id}/members/{pane}`
+        pub async fn send(self) -> Result<ResponseValue<types::Channel>, Error<types::Error>> {
+            let Self {
+                client,
+                id,
+                pane,
+                body,
+            } = self;
+            let id = id.map_err(Error::InvalidRequest)?;
+            let pane = pane.map_err(Error::InvalidRequest)?;
+            let body = body
+                .and_then(|v| types::MemberRole::try_from(v).map_err(|e| e.to_string()))
+                .map_err(Error::InvalidRequest)?;
+            let url = format!(
+                "{}/v1/channels/{}/members/{}",
+                client.baseurl,
+                encode_path(&id.to_string()),
+                encode_path(&pane.to_string()),
+            );
+            let mut header_map = ::reqwest::header::HeaderMap::with_capacity(1usize);
+            header_map.append(
+                ::reqwest::header::HeaderName::from_static("api-version"),
+                ::reqwest::header::HeaderValue::from_static(super::Client::api_version()),
+            );
+            #[allow(unused_mut)]
+            let mut request = client
+                .client
+                .put(url)
+                .header(
+                    ::reqwest::header::ACCEPT,
+                    ::reqwest::header::HeaderValue::from_static("application/json"),
+                )
+                .json(&body)
+                .headers(header_map)
+                .build()?;
+            let info = OperationInfo {
+                operation_id: "channel_member_put",
+            };
+            client.pre(&mut request, &info).await?;
+            let result = client.exec(request, &info).await;
+            client.post(&result, &info).await?;
+            let response = result?;
+            match response.status().as_u16() {
+                200u16 => ResponseValue::from_response(response).await,
+                400u16..=499u16 => Err(Error::ErrorResponse(
+                    ResponseValue::from_response(response).await?,
+                )),
+                500u16..=599u16 => Err(Error::ErrorResponse(
+                    ResponseValue::from_response(response).await?,
+                )),
+                _ => Err(Error::UnexpectedResponse(response)),
+            }
+        }
+    }
+    ///Builder for [`Client::channel_member_delete`]
+    ///
+    ///[`Client::channel_member_delete`]: super::Client::channel_member_delete
+    #[derive(Debug, Clone)]
+    pub struct ChannelMemberDelete<'a> {
+        client: &'a super::Client,
+        id: Result<agentdeck_core::ChannelId, String>,
+        pane: Result<agentdeck_core::PaneId, String>,
+    }
+    impl<'a> ChannelMemberDelete<'a> {
+        pub fn new(client: &'a super::Client) -> Self {
+            Self {
+                client: client,
+                id: Err("id was not initialized".to_string()),
+                pane: Err("pane was not initialized".to_string()),
+            }
+        }
+        pub fn id<V>(mut self, value: V) -> Self
+        where
+            V: std::convert::TryInto<agentdeck_core::ChannelId>,
+        {
+            self.id = value.try_into().map_err(|_| {
+                "conversion to `agentdeck_core :: ChannelId` for id failed".to_string()
+            });
+            self
+        }
+        pub fn pane<V>(mut self, value: V) -> Self
+        where
+            V: std::convert::TryInto<agentdeck_core::PaneId>,
+        {
+            self.pane = value.try_into().map_err(|_| {
+                "conversion to `agentdeck_core :: PaneId` for pane failed".to_string()
+            });
+            self
+        }
+        ///Sends a `DELETE` request to `/v1/channels/{id}/members/{pane}`
+        pub async fn send(self) -> Result<ResponseValue<()>, Error<types::Error>> {
+            let Self { client, id, pane } = self;
+            let id = id.map_err(Error::InvalidRequest)?;
+            let pane = pane.map_err(Error::InvalidRequest)?;
+            let url = format!(
+                "{}/v1/channels/{}/members/{}",
+                client.baseurl,
+                encode_path(&id.to_string()),
+                encode_path(&pane.to_string()),
+            );
+            let mut header_map = ::reqwest::header::HeaderMap::with_capacity(1usize);
+            header_map.append(
+                ::reqwest::header::HeaderName::from_static("api-version"),
+                ::reqwest::header::HeaderValue::from_static(super::Client::api_version()),
+            );
+            #[allow(unused_mut)]
+            let mut request = client
+                .client
+                .delete(url)
+                .header(
+                    ::reqwest::header::ACCEPT,
+                    ::reqwest::header::HeaderValue::from_static("application/json"),
+                )
+                .headers(header_map)
+                .build()?;
+            let info = OperationInfo {
+                operation_id: "channel_member_delete",
+            };
+            client.pre(&mut request, &info).await?;
+            let result = client.exec(request, &info).await;
+            client.post(&result, &info).await?;
+            let response = result?;
+            match response.status().as_u16() {
+                204u16 => Ok(ResponseValue::empty(response)),
+                400u16..=499u16 => Err(Error::ErrorResponse(
+                    ResponseValue::from_response(response).await?,
+                )),
+                500u16..=599u16 => Err(Error::ErrorResponse(
+                    ResponseValue::from_response(response).await?,
+                )),
+                _ => Err(Error::UnexpectedResponse(response)),
+            }
+        }
+    }
+    ///Builder for [`Client::channel_messages`]
+    ///
+    ///[`Client::channel_messages`]: super::Client::channel_messages
+    #[derive(Debug, Clone)]
+    pub struct ChannelMessages<'a> {
+        client: &'a super::Client,
+        id: Result<agentdeck_core::ChannelId, String>,
+        before: Result<Option<i64>, String>,
+        limit: Result<Option<u32>, String>,
+    }
+    impl<'a> ChannelMessages<'a> {
+        pub fn new(client: &'a super::Client) -> Self {
+            Self {
+                client: client,
+                id: Err("id was not initialized".to_string()),
+                before: Ok(None),
+                limit: Ok(None),
+            }
+        }
+        pub fn id<V>(mut self, value: V) -> Self
+        where
+            V: std::convert::TryInto<agentdeck_core::ChannelId>,
+        {
+            self.id = value.try_into().map_err(|_| {
+                "conversion to `agentdeck_core :: ChannelId` for id failed".to_string()
+            });
+            self
+        }
+        pub fn before<V>(mut self, value: V) -> Self
+        where
+            V: std::convert::TryInto<i64>,
+        {
+            self.before = value
+                .try_into()
+                .map(Some)
+                .map_err(|_| "conversion to `i64` for before failed".to_string());
+            self
+        }
+        pub fn limit<V>(mut self, value: V) -> Self
+        where
+            V: std::convert::TryInto<u32>,
+        {
+            self.limit = value
+                .try_into()
+                .map(Some)
+                .map_err(|_| "conversion to `u32` for limit failed".to_string());
+            self
+        }
+        ///Sends a `GET` request to `/v1/channels/{id}/messages`
+        pub async fn send(
+            self,
+        ) -> Result<ResponseValue<::std::vec::Vec<types::Message>>, Error<types::Error>> {
+            let Self {
+                client,
+                id,
+                before,
+                limit,
+            } = self;
+            let id = id.map_err(Error::InvalidRequest)?;
+            let before = before.map_err(Error::InvalidRequest)?;
+            let limit = limit.map_err(Error::InvalidRequest)?;
+            let url = format!(
+                "{}/v1/channels/{}/messages",
+                client.baseurl,
+                encode_path(&id.to_string()),
+            );
+            let mut header_map = ::reqwest::header::HeaderMap::with_capacity(1usize);
+            header_map.append(
+                ::reqwest::header::HeaderName::from_static("api-version"),
+                ::reqwest::header::HeaderValue::from_static(super::Client::api_version()),
+            );
+            #[allow(unused_mut)]
+            let mut request = client
+                .client
+                .get(url)
+                .header(
+                    ::reqwest::header::ACCEPT,
+                    ::reqwest::header::HeaderValue::from_static("application/json"),
+                )
+                .query(&progenitor_client::QueryParam::new("before", &before))
+                .query(&progenitor_client::QueryParam::new("limit", &limit))
+                .headers(header_map)
+                .build()?;
+            let info = OperationInfo {
+                operation_id: "channel_messages",
+            };
+            client.pre(&mut request, &info).await?;
+            let result = client.exec(request, &info).await;
+            client.post(&result, &info).await?;
+            let response = result?;
+            match response.status().as_u16() {
+                200u16 => ResponseValue::from_response(response).await,
+                400u16..=499u16 => Err(Error::ErrorResponse(
+                    ResponseValue::from_response(response).await?,
+                )),
+                500u16..=599u16 => Err(Error::ErrorResponse(
+                    ResponseValue::from_response(response).await?,
+                )),
+                _ => Err(Error::UnexpectedResponse(response)),
+            }
+        }
+    }
+    ///Builder for [`Client::channel_post`]
+    ///
+    ///[`Client::channel_post`]: super::Client::channel_post
+    #[derive(Debug, Clone)]
+    pub struct ChannelPost<'a> {
+        client: &'a super::Client,
+        id: Result<agentdeck_core::ChannelId, String>,
+        body: Result<types::builder::NewMessage, String>,
+    }
+    impl<'a> ChannelPost<'a> {
+        pub fn new(client: &'a super::Client) -> Self {
+            Self {
+                client: client,
+                id: Err("id was not initialized".to_string()),
+                body: Ok(::std::default::Default::default()),
+            }
+        }
+        pub fn id<V>(mut self, value: V) -> Self
+        where
+            V: std::convert::TryInto<agentdeck_core::ChannelId>,
+        {
+            self.id = value.try_into().map_err(|_| {
+                "conversion to `agentdeck_core :: ChannelId` for id failed".to_string()
+            });
+            self
+        }
+        pub fn body<V>(mut self, value: V) -> Self
+        where
+            V: std::convert::TryInto<types::NewMessage>,
+            <V as std::convert::TryInto<types::NewMessage>>::Error: std::fmt::Display,
+        {
+            self.body = value
+                .try_into()
+                .map(From::from)
+                .map_err(|s| format!("conversion to `NewMessage` for body failed: {}", s));
+            self
+        }
+        pub fn body_map<F>(mut self, f: F) -> Self
+        where
+            F: std::ops::FnOnce(types::builder::NewMessage) -> types::builder::NewMessage,
+        {
+            self.body = self.body.map(f);
+            self
+        }
+        ///Sends a `POST` request to `/v1/channels/{id}/messages`
+        pub async fn send(
+            self,
+        ) -> Result<ResponseValue<types::PostedMessage>, Error<types::Error>> {
+            let Self { client, id, body } = self;
+            let id = id.map_err(Error::InvalidRequest)?;
+            let body = body
+                .and_then(|v| types::NewMessage::try_from(v).map_err(|e| e.to_string()))
+                .map_err(Error::InvalidRequest)?;
+            let url = format!(
+                "{}/v1/channels/{}/messages",
+                client.baseurl,
+                encode_path(&id.to_string()),
+            );
+            let mut header_map = ::reqwest::header::HeaderMap::with_capacity(1usize);
+            header_map.append(
+                ::reqwest::header::HeaderName::from_static("api-version"),
+                ::reqwest::header::HeaderValue::from_static(super::Client::api_version()),
+            );
+            #[allow(unused_mut)]
+            let mut request = client
+                .client
+                .post(url)
+                .header(
+                    ::reqwest::header::ACCEPT,
+                    ::reqwest::header::HeaderValue::from_static("application/json"),
+                )
+                .json(&body)
+                .headers(header_map)
+                .build()?;
+            let info = OperationInfo {
+                operation_id: "channel_post",
+            };
+            client.pre(&mut request, &info).await?;
+            let result = client.exec(request, &info).await;
+            client.post(&result, &info).await?;
+            let response = result?;
+            match response.status().as_u16() {
+                201u16 => ResponseValue::from_response(response).await,
+                400u16..=499u16 => Err(Error::ErrorResponse(
+                    ResponseValue::from_response(response).await?,
+                )),
+                500u16..=599u16 => Err(Error::ErrorResponse(
+                    ResponseValue::from_response(response).await?,
+                )),
+                _ => Err(Error::UnexpectedResponse(response)),
+            }
+        }
+    }
     ///Builder for [`Client::github_auth_get`]
     ///
     ///[`Client::github_auth_get`]: super::Client::github_auth_get
@@ -5666,6 +7339,97 @@ pub mod builder {
             let response = result?;
             match response.status().as_u16() {
                 204u16 => Ok(ResponseValue::empty(response)),
+                400u16..=499u16 => Err(Error::ErrorResponse(
+                    ResponseValue::from_response(response).await?,
+                )),
+                500u16..=599u16 => Err(Error::ErrorResponse(
+                    ResponseValue::from_response(response).await?,
+                )),
+                _ => Err(Error::UnexpectedResponse(response)),
+            }
+        }
+    }
+    ///Builder for [`Client::pane_update`]
+    ///
+    ///[`Client::pane_update`]: super::Client::pane_update
+    #[derive(Debug, Clone)]
+    pub struct PaneUpdate<'a> {
+        client: &'a super::Client,
+        id: Result<agentdeck_core::PaneId, String>,
+        body: Result<types::builder::PanePatch, String>,
+    }
+    impl<'a> PaneUpdate<'a> {
+        pub fn new(client: &'a super::Client) -> Self {
+            Self {
+                client: client,
+                id: Err("id was not initialized".to_string()),
+                body: Ok(::std::default::Default::default()),
+            }
+        }
+        pub fn id<V>(mut self, value: V) -> Self
+        where
+            V: std::convert::TryInto<agentdeck_core::PaneId>,
+        {
+            self.id = value
+                .try_into()
+                .map_err(|_| "conversion to `agentdeck_core :: PaneId` for id failed".to_string());
+            self
+        }
+        pub fn body<V>(mut self, value: V) -> Self
+        where
+            V: std::convert::TryInto<types::PanePatch>,
+            <V as std::convert::TryInto<types::PanePatch>>::Error: std::fmt::Display,
+        {
+            self.body = value
+                .try_into()
+                .map(From::from)
+                .map_err(|s| format!("conversion to `PanePatch` for body failed: {}", s));
+            self
+        }
+        pub fn body_map<F>(mut self, f: F) -> Self
+        where
+            F: std::ops::FnOnce(types::builder::PanePatch) -> types::builder::PanePatch,
+        {
+            self.body = self.body.map(f);
+            self
+        }
+        ///Sends a `PATCH` request to `/v1/panes/{id}`
+        pub async fn send(self) -> Result<ResponseValue<types::Pane>, Error<types::Error>> {
+            let Self { client, id, body } = self;
+            let id = id.map_err(Error::InvalidRequest)?;
+            let body = body
+                .and_then(|v| types::PanePatch::try_from(v).map_err(|e| e.to_string()))
+                .map_err(Error::InvalidRequest)?;
+            let url = format!(
+                "{}/v1/panes/{}",
+                client.baseurl,
+                encode_path(&id.to_string()),
+            );
+            let mut header_map = ::reqwest::header::HeaderMap::with_capacity(1usize);
+            header_map.append(
+                ::reqwest::header::HeaderName::from_static("api-version"),
+                ::reqwest::header::HeaderValue::from_static(super::Client::api_version()),
+            );
+            #[allow(unused_mut)]
+            let mut request = client
+                .client
+                .patch(url)
+                .header(
+                    ::reqwest::header::ACCEPT,
+                    ::reqwest::header::HeaderValue::from_static("application/json"),
+                )
+                .json(&body)
+                .headers(header_map)
+                .build()?;
+            let info = OperationInfo {
+                operation_id: "pane_update",
+            };
+            client.pre(&mut request, &info).await?;
+            let result = client.exec(request, &info).await;
+            client.post(&result, &info).await?;
+            let response = result?;
+            match response.status().as_u16() {
+                200u16 => ResponseValue::from_response(response).await,
                 400u16..=499u16 => Err(Error::ErrorResponse(
                     ResponseValue::from_response(response).await?,
                 )),
@@ -7121,6 +8885,97 @@ pub mod builder {
             let response = result?;
             match response.status().as_u16() {
                 200u16 => ResponseValue::from_response(response).await,
+                400u16..=499u16 => Err(Error::ErrorResponse(
+                    ResponseValue::from_response(response).await?,
+                )),
+                500u16..=599u16 => Err(Error::ErrorResponse(
+                    ResponseValue::from_response(response).await?,
+                )),
+                _ => Err(Error::UnexpectedResponse(response)),
+            }
+        }
+    }
+    ///Builder for [`Client::channel_create`]
+    ///
+    ///[`Client::channel_create`]: super::Client::channel_create
+    #[derive(Debug, Clone)]
+    pub struct ChannelCreate<'a> {
+        client: &'a super::Client,
+        id: Result<agentdeck_core::WorkspaceId, String>,
+        body: Result<types::builder::NewChannel, String>,
+    }
+    impl<'a> ChannelCreate<'a> {
+        pub fn new(client: &'a super::Client) -> Self {
+            Self {
+                client: client,
+                id: Err("id was not initialized".to_string()),
+                body: Ok(::std::default::Default::default()),
+            }
+        }
+        pub fn id<V>(mut self, value: V) -> Self
+        where
+            V: std::convert::TryInto<agentdeck_core::WorkspaceId>,
+        {
+            self.id = value.try_into().map_err(|_| {
+                "conversion to `agentdeck_core :: WorkspaceId` for id failed".to_string()
+            });
+            self
+        }
+        pub fn body<V>(mut self, value: V) -> Self
+        where
+            V: std::convert::TryInto<types::NewChannel>,
+            <V as std::convert::TryInto<types::NewChannel>>::Error: std::fmt::Display,
+        {
+            self.body = value
+                .try_into()
+                .map(From::from)
+                .map_err(|s| format!("conversion to `NewChannel` for body failed: {}", s));
+            self
+        }
+        pub fn body_map<F>(mut self, f: F) -> Self
+        where
+            F: std::ops::FnOnce(types::builder::NewChannel) -> types::builder::NewChannel,
+        {
+            self.body = self.body.map(f);
+            self
+        }
+        ///Sends a `POST` request to `/v1/workspaces/{id}/channels`
+        pub async fn send(self) -> Result<ResponseValue<types::Channel>, Error<types::Error>> {
+            let Self { client, id, body } = self;
+            let id = id.map_err(Error::InvalidRequest)?;
+            let body = body
+                .and_then(|v| types::NewChannel::try_from(v).map_err(|e| e.to_string()))
+                .map_err(Error::InvalidRequest)?;
+            let url = format!(
+                "{}/v1/workspaces/{}/channels",
+                client.baseurl,
+                encode_path(&id.to_string()),
+            );
+            let mut header_map = ::reqwest::header::HeaderMap::with_capacity(1usize);
+            header_map.append(
+                ::reqwest::header::HeaderName::from_static("api-version"),
+                ::reqwest::header::HeaderValue::from_static(super::Client::api_version()),
+            );
+            #[allow(unused_mut)]
+            let mut request = client
+                .client
+                .post(url)
+                .header(
+                    ::reqwest::header::ACCEPT,
+                    ::reqwest::header::HeaderValue::from_static("application/json"),
+                )
+                .json(&body)
+                .headers(header_map)
+                .build()?;
+            let info = OperationInfo {
+                operation_id: "channel_create",
+            };
+            client.pre(&mut request, &info).await?;
+            let result = client.exec(request, &info).await;
+            client.post(&result, &info).await?;
+            let response = result?;
+            match response.status().as_u16() {
+                201u16 => ResponseValue::from_response(response).await,
                 400u16..=499u16 => Err(Error::ErrorResponse(
                     ResponseValue::from_response(response).await?,
                 )),

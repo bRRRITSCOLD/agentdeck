@@ -3,6 +3,7 @@
 //! Each entity's queries are plain functions over `&Connection` in its own module; handlers
 //! run them on the actor with [`Db::call`].
 
+pub mod channels;
 pub mod panes;
 pub mod pull_requests;
 pub mod repositories;
@@ -30,6 +31,7 @@ const MIGRATION_LIST: &[M<'static>] = &[
     M::up(include_str!(
         "migrations/0003_why_a_pull_request_is_yours.sql"
     )),
+    M::up(include_str!("migrations/0004_channels.sql")),
 ];
 const MIGRATIONS: Migrations<'static> = Migrations::from_slice(MIGRATION_LIST);
 

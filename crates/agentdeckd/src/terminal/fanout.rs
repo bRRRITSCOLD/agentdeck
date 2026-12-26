@@ -10,7 +10,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use agentdeck_core::ws::{Channel, ServerMessage};
+use agentdeck_core::ws::{ServerMessage, StreamId};
 use tokio::sync::mpsc;
 
 /// How far behind a channel may fall before it gets `lagged`: 1 MiB.
@@ -34,7 +34,7 @@ pub enum Outgoing {
     /// it has written them, when there is a backlog to count against.
     Bytes {
         /// The attachment.
-        channel: Channel,
+        channel: StreamId,
         /// The bytes.
         bytes: Arc<[u8]>,
         /// The channel's backlog; `None` for bytes that don't count, like the snapshot.
@@ -72,7 +72,7 @@ pub struct SubscriberId(pub u64);
 #[derive(Debug)]
 struct Subscriber {
     id: SubscriberId,
-    channel: Channel,
+    channel: StreamId,
     outbox: Outbox,
     backlog: Backlog,
     /// The size this client last asked for, applied if it becomes primary.
@@ -104,7 +104,7 @@ pub struct Fanout {
 
 impl Fanout {
     /// Adds an attachment. The caller has already queued its `attached` and snapshot.
-    pub fn subscribe(&mut self, id: SubscriberId, channel: Channel, outbox: Outbox) {
+    pub fn subscribe(&mut self, id: SubscriberId, channel: StreamId, outbox: Outbox) {
         self.subscribers.push(Subscriber {
             id,
             channel,
@@ -209,7 +209,7 @@ impl Fanout {
     }
 }
 
-fn resize(channel: Channel, size: Size) -> ServerMessage {
+fn resize(channel: StreamId, size: Size) -> ServerMessage {
     ServerMessage::Resize {
         channel,
         cols: size.cols,
@@ -271,7 +271,7 @@ mod tests {
         }
     }
 
-    fn attach(fanout: &mut Fanout, n: u64, channel: Channel) -> Client {
+    fn attach(fanout: &mut Fanout, n: u64, channel: StreamId) -> Client {
         let (outbox, inbox) = mpsc::unbounded_channel();
         let id = SubscriberId(n);
         fanout.subscribe(id, channel, outbox);

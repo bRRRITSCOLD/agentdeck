@@ -16,6 +16,8 @@ const CORE_TYPES: &[&str] = &[
     "WorkspaceId",
     "TabId",
     "PaneId",
+    "ChannelId",
+    "ChannelRole",
     "RepositoryId",
     "RepositoryName",
     "PrRef",
