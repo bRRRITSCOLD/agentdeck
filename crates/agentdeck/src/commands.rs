@@ -4,7 +4,7 @@ use std::path::Path;
 
 use std::io::{IsTerminal, Write};
 
-use agentdeck_client::types::{InputWhen, NewLink, NewWorkspace, PaneInput, PrClose};
+use agentdeck_client::types::{InputWhen, NewLink, NewWorkspace, PaneInput, PanePatch, PrClose};
 use agentdeck_client::{Client, panes};
 use agentdeck_core::{Layout, PaneId, PrRef, RepositoryName, WorkspaceId};
 use anyhow::Context;
@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use crate::cli::{AgentCommand, Command, ConfigCommand, PrCommand, RepoCommand, WsCommand};
 use crate::resolve::IdRef;
-use crate::{launch, render, resolve};
+use crate::{channel, launch, render, resolve};
 use agentdeck_client::ApiError;
 
 /// What a command prints: `json` with `--json`, else `human`.
@@ -42,6 +42,8 @@ pub async fn run(client: &Client, command: Command) -> anyhow::Result<Output> {
     match command {
         Command::Ws(command) => ws(client, command).await,
         Command::Agent(command) => agent(client, command).await,
+        Command::Send { at, text } => channel::send(client, &at, text).await,
+        Command::Channel(command) => channel::run(client, command).await,
         Command::Repo(command) => repo(client, command).await,
         Command::Pr(command) => pr(client, command).await,
         Command::Config(command) => config(client, command).await,
@@ -52,9 +54,14 @@ pub async fn run(client: &Client, command: Command) -> anyhow::Result<Output> {
 
 /// The workspace `reference` names: an id, a slug or a name.
 pub async fn workspace_id(client: &Client, reference: &str) -> anyhow::Result<WorkspaceId> {
-    if let Ok(id) = reference.parse() {
-        return Ok(id);
+    match reference.parse() {
+        Ok(id) => Ok(id),
+        Err(_) => known_workspace(client, reference).await,
     }
+}
+
+/// [`workspace_id`], refusing an id no workspace has.
+async fn known_workspace(client: &Client, reference: &str) -> anyhow::Result<WorkspaceId> {
     let workspaces = client
         .workspace_list()
         .send()
@@ -196,18 +203,18 @@ async fn ws(client: &Client, command: WsCommand) -> anyhow::Result<Output> {
     }
 }
 
-/// `agent ls`: every pane in the layouts of the tabs of the workspace `ws` names, else of
-/// every workspace, in workspace, tab and layout order; exited panes too, until closed.
-async fn agent_ls(client: &Client, ws: Option<&str>) -> anyhow::Result<Output> {
+/// Every pane in the layouts of the tabs of workspace `only`, else of every workspace, in
+/// workspace, tab and layout order; exited panes too, until closed.
+pub async fn listed_panes(
+    client: &Client,
+    only: Option<WorkspaceId>,
+) -> anyhow::Result<Vec<render::ListedPane>> {
     let workspaces = client
         .workspace_list()
         .send()
         .await
         .map_err(ApiError::from)?
         .into_inner();
-    let only = ws
-        .map(|reference| resolve::workspace(&workspaces, reference))
-        .transpose()?;
     let mut listed = Vec::new();
     for ws in (workspaces.iter()).filter(|ws| only.is_none_or(|id| ws.id == id)) {
         let tabs = client
@@ -233,23 +240,46 @@ async fn agent_ls(client: &Client, ws: Option<&str>) -> anyhow::Result<Output> {
             }
         }
     }
+    Ok(listed)
+}
+
+/// `agent ls`: the panes of the workspace `ws` names, else every one.
+async fn agent_ls(client: &Client, ws: Option<&str>) -> anyhow::Result<Output> {
+    let only = match ws {
+        Some(ws) => Some(known_workspace(client, ws).await?),
+        None => None,
+    };
+    let listed = listed_panes(client, only).await?;
     Output::new(&listed, render::panes(&listed))
 }
 
 async fn agent(client: &Client, command: AgentCommand) -> anyhow::Result<Output> {
     match command {
         AgentCommand::Ls { ws } => agent_ls(client, ws.as_deref()).await,
-        AgentCommand::New { ws, agent, cwd } => {
+        AgentCommand::New {
+            ws,
+            agent,
+            cwd,
+            name,
+        } => {
             let pane = launch::agent_new(
                 client,
                 launch::Launch {
                     ws: &ws,
                     agent,
                     cwd: cwd.as_deref(),
+                    name,
                 },
             )
             .await?;
             Output::new(&pane, render::pane(&pane))
+        }
+        AgentCommand::Rename { pane, name } => {
+            let id = pane_id(client, &pane).await?;
+            let renamed = client.pane_update().id(id).body(PanePatch { name });
+            let pane = renamed.send().await.map_err(ApiError::from)?;
+            let name = pane.name.as_deref().unwrap_or("-");
+            Output::new(&*pane, format!("renamed {id} to {name}\n"))
         }
         AgentCommand::Stop { pane } => {
             let pane = pane_id(client, &pane).await?;

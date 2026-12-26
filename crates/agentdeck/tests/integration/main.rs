@@ -3,6 +3,7 @@
 //! one also exercises the start path. Never runs a real agent CLI.
 
 mod agent;
+mod channel;
 mod config;
 mod daemon;
 mod pr;

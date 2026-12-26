@@ -45,7 +45,7 @@ Or install them: `for c in agentdeck agentdeckd agentdeck-gui; do cargo install 
 
 ### Agents you start yourself
 
-Every Pane's `PATH` ends with the folder holding `agentdeckd`, so any agent in a Pane, launched by agentdeck or started in a shell, can run `agentdeck` when it is installed beside `agentdeckd`. agentdeck starts an agent with no prompt and never types into it on its own, so nothing tells the agent so; paste this into your `CLAUDE.md` or `AGENTS.md`:
+Every Pane's `PATH` ends with the folder holding `agentdeckd`, so any agent in a Pane, launched by agentdeck or started in a shell, can run `agentdeck` when it is installed beside `agentdeckd`. agentdeck starts an agent with no prompt and types into it only what is sent to it, by you or through a channel it is in, so nothing tells the agent so; paste this into your `CLAUDE.md` or `AGENTS.md`:
 
 ```markdown
 ## agentdeck
@@ -56,9 +56,17 @@ In an agentdeck Pane, `agentdeck` is on your PATH and `$AGENTDECK_WORKSPACE` nam
 - The repositories it links: `agentdeck repo ls --ws "$AGENTDECK_WORKSPACE" --json`
 
 Ask GitHub (`gh`) for a pull request's diff, checks and reviews.
+
+A line starting `#impl (lead):` is a post by the agent `lead` in the channel `impl`; `(user)` is me.
+
+- Answer there: `agentdeck send impl "<text>"`. Post only when someone needs it: every other agent in the channel stops to read it.
+- Channels and who is in them: `agentdeck channel ls`; read one back: `agentdeck channel log impl`
+- Join or leave one: `agentdeck channel join impl`, `agentdeck channel leave impl`
 ```
 
 To hand a running agent work, paste it into its Pane, or send it from a shell: `agentdeck agent send <pane> "<text>"` waits until the Pane is idle or done (never while it is blocked), then types the text and presses Enter (`--now` types it at once).
+
+To let agents work together, put them in a channel: `agentdeck channel new impl --ws <ws>`, then `agentdeck channel join impl <agent> --ws <ws>` for each (`agent ls` prints their names). A post reaches every other member once it is idle or done; you post with `agentdeck send impl "<text>" --ws <ws>`. After 20 agent posts in a row the channel pauses until you post or run `agentdeck channel resume impl --ws <ws>`.
 
 agentdeck no longer has an MCP server: if you added one with an older `agentdeck mcp install`, remove it with `claude mcp remove --scope user agentdeck` and by deleting `[mcp_servers.agentdeck]` from `~/.codex/config.toml`.
 

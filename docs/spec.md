@@ -406,7 +406,9 @@ agentdeck doesn't brief agents. There are no tasks, no comments, no workspace In
 
 ```
 agentdeck ws ls | new <name> | rename <ws> <new-name> | archive <ws> | mute <ws> | unmute <ws> | rm <ws>
-agentdeck agent ls [--ws WS] | new --ws WS [--agent claude|codex] [--cwd DIR] | send <pane> <text> [--now] | stop <pane>
+agentdeck agent ls [--ws WS] | new --ws WS [--agent claude|codex] [--cwd DIR] [--name NAME] | rename <pane> <new-name> | send <pane> <text> [--now] | stop <pane>
+agentdeck send <channel> <text> [--ws WS]
+agentdeck channel ls | new | rename | rm | join | leave | log | resume   # §14
 agentdeck repo ls [--ws WS] | link <repo> --ws WS | unlink <repo> --ws WS
 agentdeck pr ls [--repo R] [--ws WS] | sync | status | close <pr>… [--yes]
 agentdeck config ls | get <key> | set <key> <value>
@@ -422,8 +424,9 @@ agentdeck tail <pane> [--bytes N]
 - `ws new <name>` creates a workspace with `POST /v1/workspaces` and prints `<id>  <slug>`, or the Workspace with `--json`. It takes no `--dir` and no `--repo`: link Repositories afterwards with `repo link`.
 - `ws rename` sets a workspace's name with `PATCH /v1/workspaces/{id}` and prints the workspace as `ws ls` does, under its header (`--json`: the workspace). Its slug stays, so the old slug still finds it; a blank name is the daemon's `invalid_name`.
 - `ws rm` deletes a workspace with `DELETE /v1/workspaces/{id}` (§4): its panes stop and its Repositories are unlinked, and no folder is touched. It has no `--force`. It prints `deleted <ws>`, or `{id, deleted}` with `--json`.
-- `agent ls` lists every pane, agent and shell, in the layouts of the tabs of `--ws`'s workspace, else of every workspace, in workspace, tab and layout order, read with `GET /v1/workspaces`, `GET /v1/workspaces/{id}/tabs` and `GET /v1/panes/{id}`. A pane whose process exited is listed, `exited`, until it is closed. It prints a line per pane under `ID  WORKSPACE  TAB  AGENT  STATE  FOLDER`: the workspace's slug, the tab's title, the agent (`claude`, `codex`; for a shell pane `hosting <agent>` while it hosts one, else `shell`), the state (§7) and the pane's current folder (§6) as an absolute path; "no panes" when there are none. With `--json` it prints a list of the panes' own objects, `folder` included, each with `workspace_id`, `workspace` (the slug) and `tab` (the tab's title) added. The ids it prints are what `agent send`, `agent stop` and `tail` take, whole or short.
-- `agent new` launches the agent with `POST /v1/panes` (no `argv`: the daemon builds it, with no prompt, §6) in `--cwd`, made absolute, or the CLI's own current folder, so run inside a pane it starts where that pane is. The pane goes in the workspace's first tab with no panes, else in a new tab titled after the agent, and becomes that tab's layout. A tab made for a launch that fails is deleted.
+- `agent ls` lists every pane, agent and shell, in the layouts of the tabs of `--ws`'s workspace, else of every workspace, in workspace, tab and layout order, read with `GET /v1/workspaces`, `GET /v1/workspaces/{id}/tabs` and `GET /v1/panes/{id}`. A pane whose process exited is listed, `exited`, until it is closed. It prints a line per pane under `ID  NAME  WORKSPACE  TAB  AGENT  STATE  FOLDER`: its agent's name (§14), `-` for a shell that never ran one, the workspace's slug, the tab's title, the agent (`claude`, `codex`; for a shell pane `hosting <agent>` while it hosts one, else `shell`), the state (§7) and the pane's current folder (§6) as an absolute path; "no panes" when there are none. With `--json` it prints a list of the panes' own objects, `folder` included, each with `workspace_id`, `workspace` (the slug) and `tab` (the tab's title) added. The ids it prints are what `agent send`, `agent stop` and `tail` take, whole or short.
+- `agent new` launches the agent with `POST /v1/panes` (no `argv`: the daemon builds it, with no prompt, §6) in `--cwd`, made absolute, or the CLI's own current folder, so run inside a pane it starts where that pane is. The pane goes in the workspace's first tab with no panes, else in a new tab titled after the agent, and becomes that tab's layout. A tab made for a launch that fails is deleted. `--name` is the agent's name (§14); without it the daemon names it.
+- `agent rename` sets the agent's name with `PATCH /v1/panes/{id}` and prints `renamed <pane> to <name>`, or the pane with `--json`.
 - `agent send` submits the text with `input` `submit: true` (the text, then Enter in a write of its own, §4), with `when: "idle"`, so a busy or blocked agent gets it once its pane is idle or done, or `"now"` with `--now`. It prints `queued until <pane> is idle or done` or `sent to <pane>`, and `{queued}` with `--json`. It is how you hand an agent work from a script (§9).
 - `agent stop` stops a pane's agent with `POST /v1/panes/{id}/stop` (§4) and keeps the pane: an agent pane's process, which `agent ls` then lists `exited` and the GUI's **Restart agent** resumes, or the agent a shell pane hosts, leaving the shell running. It prints `stopped <pane>`, and `{id, stopped}` with `--json`; a pane whose process has exited is the daemon's `exited`, a shell hosting no agent its `no_agent`.
 - `config` names a setting by its dotted key (§2). `ls` prints each key and value, and `set` the key it set, adding "(an environment variable overrides config.toml)" to an overridden one; with `--json`, both print the settings object. `get` prints the value alone, or `{key, value}` with `--json`; a key that isn't a setting is an error. `set` sends a value that reads as a number, `true` or `false` as that, anything else as text, and the daemon checks it (`invalid_setting`).
@@ -436,7 +439,7 @@ agentdeck tail <pane> [--bytes N]
 - `pr ls` lists the pull requests agentdeck keeps that aren't Finished (§8), the ones you authored, review or are assigned alike, with `GET /v1/prs` (§4), with `--repo` only that Repository's and with `--ws` only those of the Repositories that workspace links: a line per PR under `PR  STATE  TITLE`, the PR by its reference and its state `open`, `draft` (an open draft), `merged` or `closed`, then `, unreachable` while the GitHub sign-in can't see it (§8); "no pull requests" when there are none. With `--json` it prints the list of `PullRequest` objects, each with `yours`, why it is yours (§4).
 - `pr close` closes the pull requests it names with `POST /v1/prs/close` (§8). Without `--yes` it first prints "Close N PRs on GitHub? Their repos' owners will see them closed. You can reopen a PR on GitHub." ("Close 1 PR on GitHub?" for one; a repo's count reads "1 PR" likewise) then a line per repo with its count ("  acme/widgets  2 PRs"), and asks `[y/N]` on stderr; anything but `y` closes nothing, prints "Closed nothing" and exits 0. Without `--yes` and with no terminal on stdin, it is an error that names `--yes`. It prints `closed <pr>` or `failed <pr>: <error>` per PR, by its reference (`closed acme/widgets#7`), then "Closed 12 of 14" when any failed, and exits 1 then; `--json` prints the results object.
 - `daemon restart` restarts the daemon as §2 says (starting one when none runs) and prints `restarted agentdeckd, now pid <pid>`, or `{pid, version, api_version}` with `--json`.
-- **Inside a Pane** `agentdeck` is on `PATH` (§6), and `$XDG_RUNTIME_DIR` from the Pane's environment leads it to the same daemon, so an agent runs it like any other command. `AGENTDECK_PANE` and `AGENTDECK_WORKSPACE` are set in every pane's environment, added on top of the allowlist (§6). No command defaults from them.
+- **Inside a Pane** `agentdeck` is on `PATH` (§6), and `$XDG_RUNTIME_DIR` from the Pane's environment leads it to the same daemon, so an agent runs it like any other command. `AGENTDECK_PANE` and `AGENTDECK_WORKSPACE` are set in every pane's environment, added on top of the allowlist (§6). Only `send` and the `channel` commands default from them (§14).
 
 ## 11. GUI
 
@@ -727,10 +730,9 @@ Two agents that answer each other would never stop, so a channel pauses itself:
 
 ```
 agentdeck send <channel> <text> [--ws WS]
-agentdeck channel ls [--ws WS] | new <name> | rename <channel> <new-name> | rm <channel>
-agentdeck channel join <channel> [<pane>] [--listen] | leave <channel> [<pane>]
-agentdeck channel log <channel> [--limit N] | resume <channel>
-agentdeck agent rename <pane> <new-name>
+agentdeck channel ls [--ws WS] | new <name> [--ws WS] | rename <channel> <new-name> [--ws WS] | rm <channel> [--ws WS]
+agentdeck channel join <channel> [<pane>] [--listen] [--ws WS] | leave <channel> [<pane>] [--ws WS]
+agentdeck channel log <channel> [--limit N] [--ws WS] | resume <channel> [--ws WS]
 ```
 
 - A `<channel>` is its name, with or without a `#`, or its id. A name belongs to a Workspace: `--ws`, else `$AGENTDECK_WORKSPACE`, so inside a Pane `agentdeck send impl "…"` is enough. With neither, a name is a usage error that asks for `--ws`; `channel ls` lists every Workspace's. These are the only commands that default from a Pane's environment (§10), since an agent's channels are its own Workspace's.
@@ -739,9 +741,9 @@ agentdeck agent rename <pane> <new-name>
 - `join` and `leave` take a pane's id, short or whole, or an agent's name in that Workspace, and default to `$AGENTDECK_PANE`. An agent can join and leave on its own.
 - `resume` run by an agent is refused (`agentdeck: only the user can resume a paused channel`).
 - `channel ls` prints `CHANNEL  WORKSPACE  MEMBERS`: the name, marked `(paused, N held)` while it is; the slug; the members' names, a listener's marked `(listening)`, or `-`.
-- `channel log` prints a post per line, oldest first: its local time, its author, its text.
-- `agent ls` gains a `NAME` column after `ID`, `-` for a shell that never ran an agent.
-- `--json` prints the API's own objects, as elsewhere.
+- `channel log` prints the newest 50 posts, or `--limit`'s, a post per line, oldest first: `2026-12-25 10:04  lead: Ready`, its local time, its author, its text. A longer post's further lines are indented 4 spaces; "no posts" when there are none.
+- `new`, `rename`, `rm`, `join` and `leave` print what they did: `made #impl`, `renamed #impl to #build`, `deleted #impl`, `lead joined #impl` (then `, listening`), `lead left #impl`. `resume` prints `resumed #impl`, or `#impl isn't paused`.
+- `--json` prints the API's own objects, as elsewhere; `rm` prints `{id, deleted}` and `leave` `{channel_id, pane, left}`.
 
 ### Testing
 

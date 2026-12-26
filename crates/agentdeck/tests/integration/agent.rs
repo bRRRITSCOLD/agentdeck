@@ -21,7 +21,7 @@ mod agent_ls {
     }
 
     #[test]
-    fn should_print_each_panes_id_workspace_tab_agent_state_and_folder() {
+    fn should_print_each_panes_id_name_workspace_tab_agent_state_and_folder() {
         let env = TestEnv::new();
         env.workspace("web");
         let agent = env.json(&["agent", "new", "--ws", "web"]);
@@ -35,22 +35,26 @@ mod agent_ls {
         let header: Vec<&str> = lines[0].split_whitespace().collect();
         assert_eq!(
             header,
-            ["ID", "WORKSPACE", "TAB", "AGENT", "STATE", "FOLDER"],
+            ["ID", "NAME", "WORKSPACE", "TAB", "AGENT", "STATE", "FOLDER"],
             "{stdout}"
         );
         let agent_row = (lines.iter())
             .find(|line| line.starts_with(text(&agent, "id")))
             .unwrap_or_else(|| panic!("no row for the agent: {stdout}"));
         let cells: Vec<&str> = agent_row.split_whitespace().collect();
-        assert_eq!(cells[1..4], ["web", "claude", "claude"], "{stdout}");
-        assert_eq!(cells[5..], [text(&agent, "cwd")], "{stdout}");
+        assert_eq!(
+            cells[1..5],
+            ["claude", "web", "claude", "claude"],
+            "{stdout}"
+        );
+        assert_eq!(cells[6..], [text(&agent, "cwd")], "{stdout}");
         let shell_row = (lines.iter())
             .find(|line| line.starts_with(&shell))
             .unwrap_or_else(|| panic!("no row for the shell: {stdout}"));
         let cells: Vec<&str> = shell_row.split_whitespace().collect();
-        assert_eq!(cells[1..4], ["api", "build", "shell"], "{stdout}");
+        assert_eq!(cells[1..5], ["-", "api", "build", "shell"], "{stdout}");
         assert_eq!(
-            cells[5..],
+            cells[6..],
             [folder(&env, &api).to_str().unwrap()],
             "{stdout}"
         );

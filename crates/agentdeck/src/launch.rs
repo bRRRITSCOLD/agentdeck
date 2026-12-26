@@ -21,6 +21,8 @@ pub struct Launch<'a> {
     pub agent: Agent,
     /// Where it runs; the current folder when absent.
     pub cwd: Option<&'a Path>,
+    /// What to call it; the daemon names it when absent.
+    pub name: Option<String>,
 }
 
 /// Launches the agent and returns its pane, placed in the workspace's first empty tab or in a
@@ -33,7 +35,7 @@ pub async fn agent_new(client: &Client, launch: Launch<'_>) -> anyhow::Result<Pa
             .context("reading the current folder")
             .and_then(|here| commands::absolute(&here))?,
     };
-    agentdeck_client::panes::launch_agent(client, ws_id, launch.agent, cwd)
+    agentdeck_client::panes::launch_agent(client, ws_id, launch.agent, cwd, launch.name)
         .await
         .map_err(launch_error)
 }
