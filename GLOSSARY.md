@@ -74,6 +74,14 @@ _Avoid_: Observer, read-only member
 A Channel that stopped itself after 20 agent posts in a row with none from you. It keeps new posts and delivers them once you resume it.
 _Avoid_: Muted, blocked, stopped
 
+**Orchestrator**:
+An agent marked as leading others, its Workers. The mark changes what the Canvas shows, not how the agent runs.
+_Avoid_: Lead, manager, parent, supervisor
+
+**Worker**:
+An agent that shares a Channel with an Orchestrator that is a Member of it. An Orchestrator is never another's Worker.
+_Avoid_: Child, subagent (what an agent runs inside itself)
+
 ### Views
 
 **Canvas**:
