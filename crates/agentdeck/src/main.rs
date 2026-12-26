@@ -6,6 +6,7 @@
 //! replaces it. The HTTP client is async, so `main` drives it on a current-thread tokio
 //! runtime.
 
+mod channel;
 mod cli;
 mod commands;
 mod launch;
@@ -83,6 +84,10 @@ async fn restart(connected: &DaemonInfo) -> anyhow::Result<Output> {
 }
 
 fn fail(err: &anyhow::Error) -> ExitCode {
+    // A usage error found only once the environment was read: clap prints it as its own.
+    if let Some(err) = err.downcast_ref::<clap::Error>() {
+        err.exit();
+    }
     eprintln!("agentdeck: {err:#}");
     ExitCode::FAILURE
 }

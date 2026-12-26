@@ -27,6 +27,16 @@ pub enum Command {
     /// Agent panes.
     #[command(subcommand)]
     Agent(AgentCommand),
+    /// Post to a channel: as this pane's agent when an agent runs it, else as you.
+    Send {
+        #[command(flatten)]
+        at: ChannelAt,
+        /// The message.
+        text: String,
+    },
+    /// Channels, where a workspace's agents and you post to each other.
+    #[command(subcommand)]
+    Channel(ChannelCommand),
     /// Repositories, and linking them to workspaces.
     #[command(subcommand)]
     Repo(RepoCommand),
@@ -100,7 +110,7 @@ pub enum WsCommand {
 /// such as its last 8.
 #[derive(Debug, Subcommand)]
 pub enum AgentCommand {
-    /// List every pane, agent and shell, exited ones too: its id, workspace, tab, agent,
+    /// List every pane, agent and shell, exited ones too: its id, name, workspace, tab, agent,
     /// state and current folder.
     Ls {
         /// Only panes in this workspace.
@@ -118,6 +128,16 @@ pub enum AgentCommand {
         /// Where it runs; the current folder without it.
         #[arg(long, value_name = "DIR")]
         cwd: Option<PathBuf>,
+        /// What to call it: a-z, 0-9 and -; named after its CLI without it.
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Rename an agent: what its channels call it.
+    Rename {
+        /// The pane: its id or a short id.
+        pane: String,
+        /// The new name: a-z, 0-9 and -, unique in its workspace.
+        name: String,
     },
     /// Stop a pane's agent and keep the pane: Restart agent in the app resumes it. In a shell
     /// pane, only the agent it hosts stops; the shell keeps running.
@@ -134,6 +154,78 @@ pub enum AgentCommand {
         /// Type it at once instead of waiting for the pane to be idle or done.
         #[arg(long)]
         now: bool,
+    },
+}
+
+/// The channel a command is about.
+#[derive(Debug, clap::Args)]
+pub struct ChannelAt {
+    /// The channel: its name, with or without a `#`, or its id.
+    pub channel: String,
+    /// The workspace the name belongs to; this pane's without it.
+    #[arg(long, value_name = "WS")]
+    pub ws: Option<String>,
+}
+
+/// `agentdeck channel …`. A `<pane>` is a pane's id, whole or short, or its agent's name; this
+/// pane without it.
+#[derive(Debug, Subcommand)]
+pub enum ChannelCommand {
+    /// List channels and who is in them: this pane's workspace's, else every workspace's.
+    Ls {
+        /// Only this workspace's.
+        #[arg(long, value_name = "WS")]
+        ws: Option<String>,
+    },
+    /// Make a channel.
+    New {
+        /// Its name: a-z, 0-9 and -.
+        name: String,
+        /// The workspace; this pane's without it.
+        #[arg(long, value_name = "WS")]
+        ws: Option<String>,
+    },
+    /// Rename a channel.
+    Rename {
+        #[command(flatten)]
+        at: ChannelAt,
+        /// The new name.
+        name: String,
+    },
+    /// Delete a channel and its history.
+    Rm {
+        #[command(flatten)]
+        at: ChannelAt,
+    },
+    /// Put an agent in a channel, or change how it is in one.
+    Join {
+        #[command(flatten)]
+        at: ChannelAt,
+        /// The agent's pane.
+        pane: Option<String>,
+        /// Only receive posts, without posting.
+        #[arg(long)]
+        listen: bool,
+    },
+    /// Take an agent out of a channel.
+    Leave {
+        #[command(flatten)]
+        at: ChannelAt,
+        /// The agent's pane.
+        pane: Option<String>,
+    },
+    /// Print a channel's newest posts, oldest first.
+    Log {
+        #[command(flatten)]
+        at: ChannelAt,
+        /// How many; 50 without it.
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
+        limit: Option<u32>,
+    },
+    /// Resume a paused channel, sending what it held. For you, not for an agent.
+    Resume {
+        #[command(flatten)]
+        at: ChannelAt,
     },
 }
 

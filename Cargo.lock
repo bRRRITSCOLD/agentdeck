@@ -127,6 +127,7 @@ dependencies = [
  "agentdeck-client",
  "agentdeck-core",
  "anyhow",
+ "chrono",
  "clap",
  "futures-util",
  "httpmock",

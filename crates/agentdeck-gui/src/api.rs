@@ -315,7 +315,7 @@ impl Api for Daemon {
             cwd,
         } = launch;
         runtime::spawn(cx, async move {
-            let pane = panes::launch_agent(&client, workspace, agent, cwd).await?;
+            let pane = panes::launch_agent(&client, workspace, agent, cwd, None).await?;
             Ok(Launched {
                 workspace,
                 tab: pane.tab_id,

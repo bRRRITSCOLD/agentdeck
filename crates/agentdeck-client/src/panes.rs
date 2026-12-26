@@ -102,12 +102,14 @@ pub async fn new_shell_tab(
 
 /// Launches `agent` in `cwd`, with no prompt, in `workspace`'s first tab with no panes, or
 /// in a new tab titled after the agent, and places it there; the pane (spec §6). A tab made
-/// for it is deleted again if the agent can't start.
+/// for it is deleted again if the agent can't start. `name` is what to call it, else the daemon
+/// names it after `agent` (spec §14).
 pub async fn launch_agent(
     client: &Client,
     workspace: WorkspaceId,
     agent: Agent,
     cwd: String,
+    name: Option<String>,
 ) -> Result<Pane, ApiError> {
     let tabs = client
         .tab_list()
@@ -138,7 +140,7 @@ pub async fn launch_agent(
             argv: None,
             cwd,
             kind: PaneKind::Agent,
-            name: None,
+            name,
             tab_id: tab,
         })
         .send()

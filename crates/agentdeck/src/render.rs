@@ -4,10 +4,11 @@ use agentdeck_client::settings;
 use std::collections::BTreeMap;
 
 use agentdeck_client::types::{
-    Pane, PrCloseResult, PrSyncStage, PrSyncStatus, PullRequest, RepositoryLinks, Settings,
-    Workspace,
+    Channel, Message, Pane, PrCloseResult, PrSyncStage, PrSyncStatus, PullRequest, RepositoryLinks,
+    Settings, Workspace,
 };
-use agentdeck_core::{PaneKind, PrState, WorkspaceId};
+use agentdeck_core::{ChannelRole, PaneKind, PrState, WorkspaceId};
+use chrono::{DateTime, TimeZone};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -101,11 +102,15 @@ pub fn workspace(ws: &Workspace) -> String {
     format!("{}  {}\n", ws.id, ws.slug)
 }
 
-/// A pane after `agent new`: its id, agent and dir, and its session once it has one. The
+/// A pane after `agent new`: its id, name, agent and dir, and its session once it has one. The
 /// argv is in `--json`.
 pub fn pane(pane: &Pane) -> String {
     let agent = pane.agent.map_or("shell", |agent| agent.as_str());
-    let mut out = format!("{}\n  agent:   {agent}\n  cwd:     {}\n", pane.id, pane.cwd);
+    let name = pane.name.as_deref().unwrap_or("-");
+    let mut out = format!(
+        "{}\n  name:    {name}\n  agent:   {agent}\n  cwd:     {}\n",
+        pane.id, pane.cwd
+    );
     if let Some(session) = &pane.session_id {
         out.push_str(&format!("  session: {session}\n"));
     }
@@ -139,14 +144,16 @@ fn pane_agent(pane: &Pane) -> String {
     }
 }
 
-/// `agentdeck agent ls`: a pane a line, with its current folder.
+/// `agentdeck agent ls`: a pane a line, with its current folder, and its agent's name, or `-`
+/// for a shell that never ran one.
 pub fn panes(panes: &[ListedPane]) -> String {
-    let rows: Vec<[String; 6]> = panes
+    let rows: Vec<[String; 7]> = panes
         .iter()
         .map(|listed| {
             let pane = &listed.pane;
             [
                 pane.id.to_string(),
+                pane.name.clone().unwrap_or_else(|| "-".to_owned()),
                 listed.workspace.clone(),
                 listed.tab.clone(),
                 pane_agent(pane),
@@ -156,10 +163,61 @@ pub fn panes(panes: &[ListedPane]) -> String {
         })
         .collect();
     table(
-        ["ID", "WORKSPACE", "TAB", "AGENT", "STATE", "FOLDER"],
+        ["ID", "NAME", "WORKSPACE", "TAB", "AGENT", "STATE", "FOLDER"],
         &rows,
         "no panes",
     )
+}
+
+/// `agentdeck channel ls`: a line per channel under `CHANNEL  WORKSPACE  MEMBERS`: its name,
+/// marked `(paused, N held)` while it is; its workspace's slug; its members' names, a listener's
+/// marked `(listening)`, or `-`.
+pub fn channels(channels: &[Channel], workspaces: &[Workspace]) -> String {
+    let rows: Vec<[String; 3]> = channels
+        .iter()
+        .map(|channel| {
+            let name = match channel.paused {
+                true => format!("#{} (paused, {} held)", channel.name, channel.held),
+                false => format!("#{}", channel.name),
+            };
+            let workspace = workspaces.iter().find(|ws| ws.id == channel.workspace_id);
+            let workspace =
+                workspace.map_or_else(|| channel.workspace_id.to_string(), |ws| ws.slug.clone());
+            let members: Vec<String> = (channel.members.iter())
+                .map(|member| match member.role {
+                    ChannelRole::Member => member.name.clone(),
+                    ChannelRole::Listener => format!("{} (listening)", member.name),
+                })
+                .collect();
+            let members = match members.is_empty() {
+                true => "-".to_owned(),
+                false => members.join(", "),
+            };
+            [name, workspace, members]
+        })
+        .collect();
+    table(["CHANNEL", "WORKSPACE", "MEMBERS"], &rows, "no channels")
+}
+
+/// `agentdeck channel log`: a post per line, its time in `zone`, its author and its text. The
+/// further lines of a longer post are indented, so none reads as another post.
+pub fn channel_log<Z: TimeZone>(messages: &[Message], zone: &Z) -> String
+where
+    Z::Offset: std::fmt::Display,
+{
+    if messages.is_empty() {
+        return "no posts\n".to_owned();
+    }
+    let mut out = String::new();
+    for message in messages {
+        let at = match DateTime::parse_from_rfc3339(&message.created_at) {
+            Ok(at) => at.with_timezone(zone).format("%Y-%m-%d %H:%M").to_string(),
+            Err(_) => message.created_at.clone(),
+        };
+        let text = message.text.trim_end().replace('\n', "\n    ");
+        out.push_str(&format!("{at}  {}: {text}\n", message.author));
+    }
+    out
 }
 
 /// `agentdeck pr sync` and `pr status`.
@@ -487,9 +545,10 @@ mod tests {
         }
 
         #[test]
-        fn should_list_id_workspace_tab_agent_state_and_folder() {
+        fn should_list_id_name_workspace_tab_agent_state_and_folder() {
             let mut agent = listed(PANE_1, PaneKind::Agent, "agents");
             agent.pane.agent = Some(Agent::Claude);
+            agent.pane.name = Some("lead".into());
             agent.pane.state = AgentState::Blocked;
             let mut hosting = listed(PANE_2, PaneKind::Shell, "shell");
             hosting.pane.folder = "/work/web/app".into();
@@ -503,10 +562,10 @@ mod tests {
             assert_eq!(
                 out,
                 format!(
-                    "ID{pad}  WORKSPACE  TAB     AGENT          STATE    FOLDER\n\
-                     {PANE_1}  web        agents  claude         blocked  /work/web\n\
-                     {PANE_2}  web        shell   hosting codex  working  /work/web/app\n\
-                     {PANE_3}  web        shell   shell          exited   /work/web\n",
+                    "ID{pad}  NAME  WORKSPACE  TAB     AGENT          STATE    FOLDER\n\
+                     {PANE_1}  lead  web        agents  claude         blocked  /work/web\n\
+                     {PANE_2}  -     web        shell   hosting codex  working  /work/web/app\n\
+                     {PANE_3}  -     web        shell   shell          exited   /work/web\n",
                     pad = " ".repeat(PANE_1.len() - 2)
                 )
             );
@@ -515,6 +574,44 @@ mod tests {
         #[test]
         fn should_say_so_when_no_pane_runs() {
             assert_eq!(panes(&[]), "no panes\n");
+        }
+    }
+
+    mod channel_log {
+        use super::*;
+
+        fn post(created_at: &str, author: &str, text: &str) -> Message {
+            Message {
+                author: author.into(),
+                channel_id: "0190a1b2-c3d4-7e5f-8a9b-000000000040".parse().unwrap(),
+                created_at: created_at.into(),
+                id: 1,
+                pane: None,
+                text: text.into(),
+            }
+        }
+
+        #[test]
+        fn should_print_a_line_per_post_in_the_zone_and_indent_a_longer_ones() {
+            let zone = chrono::FixedOffset::east_opt(2 * 3600).unwrap();
+
+            let out = channel_log(
+                &[
+                    post(
+                        "2026-12-24T23:05:09Z",
+                        "lead",
+                        "Two things:\nlead: not a post",
+                    ),
+                    post("2026-12-25T08:00:00Z", "user", "ok\n"),
+                ],
+                &zone,
+            );
+
+            assert_eq!(
+                out,
+                "2026-12-25 01:05  lead: Two things:\n    lead: not a post\n\
+                 2026-12-25 10:00  user: ok\n"
+            );
         }
     }
 
