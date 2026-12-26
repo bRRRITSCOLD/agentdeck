@@ -8,9 +8,9 @@ use std::time::Duration;
 use agentdeck_client::daemon::Daemon;
 use agentdeck_client::panes::{self, pane_if_any};
 use agentdeck_client::types::{
-    DeviceSignIn, GithubAuthInfo, GithubClientIdBody, GithubRepositoryList, GithubTokenBody,
-    InputWhen, Pane, PaneInput, PaneRun, PrClose, PrCloseResult, Repository, Settings,
-    SettingsPatch, Tab,
+    Canvas, CanvasNode, DeviceSignIn, GithubAuthInfo, GithubClientIdBody, GithubRepositoryList,
+    GithubTokenBody, InputWhen, Pane, PaneInput, PanePatch, PaneRun, PrClose, PrCloseResult,
+    Repository, Settings, SettingsPatch, Tab,
 };
 pub use agentdeck_client::workspaces::Change;
 use agentdeck_client::{ApiError, Client};
@@ -80,6 +80,22 @@ pub trait Api: Send + Sync {
     /// first empty tab, or a new one. A refusal is an [`ApiError`]; `invalid_argv` means the
     /// agent CLI couldn't start, and its message says why.
     fn launch_agent(&self, launch: Launch, cx: &App) -> Task<anyhow::Result<Launched>>;
+
+    /// Names the agent of `pane` `name`; fails with `invalid_name` or `name_taken` when it
+    /// can't be called that.
+    fn rename_agent(&self, pane: PaneId, name: String, cx: &App) -> Task<anyhow::Result<()>>;
+
+    /// Where the nodes of `workspace`'s Canvas are (spec §15).
+    fn canvas(&self, workspace: WorkspaceId, cx: &App) -> Task<anyhow::Result<Vec<CanvasNode>>>;
+
+    /// Puts `nodes` where they say on `workspace`'s Canvas, leaving the rest, and answers
+    /// where every node is now.
+    fn place(
+        &self,
+        workspace: WorkspaceId,
+        nodes: Vec<CanvasNode>,
+        cx: &App,
+    ) -> Task<anyhow::Result<Vec<CanvasNode>>>;
 
     /// Archives `workspace`, keeping its panes and Links. A refusal is an [`ApiError`];
     /// `panes_running` means a pane of it still runs.
@@ -313,14 +329,54 @@ impl Api for Daemon {
             workspace,
             agent,
             cwd,
+            name,
         } = launch;
         runtime::spawn(cx, async move {
-            let pane = panes::launch_agent(&client, workspace, agent, cwd, None).await?;
+            let pane = panes::launch_agent(&client, workspace, agent, cwd, name).await?;
             Ok(Launched {
                 workspace,
                 tab: pane.tab_id,
                 pane: pane.id,
             })
+        })
+    }
+
+    fn rename_agent(&self, pane: PaneId, name: String, cx: &App) -> Task<anyhow::Result<()>> {
+        let client = self.client.clone();
+        runtime::spawn(cx, async move {
+            (client.pane_update().id(pane))
+                .body(PanePatch { name })
+                .send()
+                .await
+                .map_err(ApiError::from)?;
+            Ok(())
+        })
+    }
+
+    fn canvas(&self, workspace: WorkspaceId, cx: &App) -> Task<anyhow::Result<Vec<CanvasNode>>> {
+        let client = self.client.clone();
+        let read = async move {
+            let canvas =
+                (client.canvas_get().id(workspace).send().await).map_err(ApiError::from)?;
+            Ok(canvas.into_inner().nodes)
+        };
+        runtime::spawn(cx, within(READ_LIMIT, read))
+    }
+
+    fn place(
+        &self,
+        workspace: WorkspaceId,
+        nodes: Vec<CanvasNode>,
+        cx: &App,
+    ) -> Task<anyhow::Result<Vec<CanvasNode>>> {
+        let client = self.client.clone();
+        runtime::spawn(cx, async move {
+            let canvas = (client.canvas_update().id(workspace))
+                .body(Canvas { nodes })
+                .send()
+                .await
+                .map_err(ApiError::from)?;
+            Ok(canvas.into_inner().nodes)
         })
     }
 
@@ -672,6 +728,12 @@ pub(crate) mod fake {
         pub syncs: Mutex<Vec<bool>>,
         /// The agents started.
         pub launched: Mutex<Vec<Launch>>,
+        /// The agents renamed: the pane and its new name, in order.
+        pub renamed_agents: Mutex<Vec<(PaneId, String)>>,
+        /// Where each Workspace's Canvas has its nodes.
+        canvases: Mutex<HashMap<WorkspaceId, Vec<CanvasNode>>>,
+        /// Each time nodes were placed, in order.
+        pub placed: Mutex<Vec<Vec<CanvasNode>>>,
         /// The panes closed, in order.
         pub closed: Mutex<Vec<PaneId>>,
         /// The respawns asked for: the pane and what it runs, in order.
@@ -762,6 +824,11 @@ pub(crate) mod fake {
         /// Answers later reads of `workspace`'s tabs with `tabs`.
         pub fn set_tabs(&self, workspace: WorkspaceId, tabs: Vec<Tab>) {
             self.tabs.lock().unwrap().insert(workspace, tabs);
+        }
+
+        /// Answers later reads of `workspace`'s Canvas with `nodes`.
+        pub fn set_canvas(&self, workspace: WorkspaceId, nodes: Vec<CanvasNode>) {
+            self.canvases.lock().unwrap().insert(workspace, nodes);
         }
 
         /// Answers later reads with `panes`, those in the workspace's layouts.
@@ -1250,6 +1317,48 @@ pub(crate) mod fake {
                 tab,
                 pane,
             }))
+        }
+
+        fn rename_agent(&self, pane: PaneId, name: String, _cx: &App) -> Task<anyhow::Result<()>> {
+            if let Some(err) = self.failure() {
+                return Task::ready(Err(err));
+            }
+            if let Some(held) = self.panes.lock().unwrap().iter_mut().find(|p| p.id == pane) {
+                held.name = Some(name.clone());
+            }
+            self.renamed_agents.lock().unwrap().push((pane, name));
+            Task::ready(Ok(()))
+        }
+
+        fn canvas(
+            &self,
+            workspace: WorkspaceId,
+            _cx: &App,
+        ) -> Task<anyhow::Result<Vec<CanvasNode>>> {
+            if let Some(err) = self.read_failure.lock().unwrap().take() {
+                return Task::ready(Err(err));
+            }
+            let canvases = self.canvases.lock().unwrap();
+            Task::ready(Ok(canvases.get(&workspace).cloned().unwrap_or_default()))
+        }
+
+        fn place(
+            &self,
+            workspace: WorkspaceId,
+            nodes: Vec<CanvasNode>,
+            _cx: &App,
+        ) -> Task<anyhow::Result<Vec<CanvasNode>>> {
+            if let Some(err) = self.failure() {
+                return Task::ready(Err(err));
+            }
+            let mut canvases = self.canvases.lock().unwrap();
+            let canvas = canvases.entry(workspace).or_default();
+            canvas.retain(|held| {
+                !(nodes.iter()).any(|n| (n.pane, n.channel) == (held.pane, held.channel))
+            });
+            canvas.extend(nodes.iter().cloned());
+            self.placed.lock().unwrap().push(nodes);
+            Task::ready(Ok(canvas.clone()))
         }
 
         fn archive_workspace(&self, workspace: WorkspaceId, _cx: &App) -> Task<anyhow::Result<()>> {

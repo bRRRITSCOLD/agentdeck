@@ -60,6 +60,16 @@ pub struct Counts {
     pub prs: usize,
 }
 
+/// A Workspace's agents that work and those that wait for the user, for its Canvas's top bar
+/// (spec §15); a zero hides its count.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AgentCounts {
+    /// Those `working`.
+    pub working: usize,
+    /// Those `blocked`.
+    pub blocked: usize,
+}
+
 /// A workspace's sidebar row.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WorkspaceRow {
@@ -76,6 +86,8 @@ pub struct WorkspaceRow {
     /// Its counts: open pull requests in the Repositories it links, as the Pull requests
     /// view counts them; none while archived, since an archived Workspace links nothing.
     pub counts: Counts,
+    /// Its agents that work or are blocked.
+    pub agents: AgentCounts,
 }
 
 /// Where PR sync stands, for the Pull requests view's header.
@@ -212,6 +224,12 @@ impl Snapshot {
                     .filter(|pr| self.links(workspace.id, pr.repository.id))
                     .count(),
             };
+            let agents = |state: AgentState| {
+                (self.panes.iter())
+                    .filter(|pane| pane.workspace == workspace.id && pane.agent.is_some())
+                    .filter(|pane| pane.state == state)
+                    .count()
+            };
             WorkspaceRow {
                 id: workspace.id,
                 name: workspace.name.clone().into(),
@@ -224,6 +242,10 @@ impl Snapshot {
                 archived,
                 muted: workspace.muted,
                 counts: Counts { prs },
+                agents: AgentCounts {
+                    working: agents(AgentState::Working),
+                    blocked: agents(AgentState::Blocked),
+                },
             }
         };
         let (archived, workspaces): (Vec<_>, Vec<_>) = self
@@ -579,6 +601,42 @@ mod tests {
                 assert_eq!(name(1).as_deref(), Some("a"));
                 assert_eq!(name(2).as_deref(), Some("old"));
                 assert_eq!(name(3), None);
+            }
+        }
+
+        mod agent_counts {
+            use super::*;
+
+            #[test]
+            fn should_count_the_agents_that_work_or_are_blocked() {
+                let agent = |n, workspace, state| PaneState {
+                    agent: Some(Agent::Claude),
+                    ..pane(n, id(workspace), state)
+                };
+                let snapshot = Snapshot {
+                    workspaces: vec![workspace(1, "a"), workspace(2, "b")],
+                    panes: vec![
+                        agent(1, 1, AgentState::Working),
+                        agent(2, 1, AgentState::Working),
+                        agent(3, 1, AgentState::Blocked),
+                        agent(4, 1, AgentState::Idle),
+                        // A shell running a command.
+                        pane(5, id(1), AgentState::Working),
+                        agent(6, 2, AgentState::Exited),
+                    ],
+                    ..Snapshot::default()
+                };
+
+                let rows = snapshot.overview().workspaces;
+
+                let a = AgentCounts {
+                    working: 2,
+                    blocked: 1,
+                };
+                assert_eq!(
+                    [rows[0].agents, rows[1].agents],
+                    [a, AgentCounts::default()]
+                );
             }
         }
 

@@ -1,8 +1,9 @@
 //! The selected workspace (spec §11), Penpot "Main window" `Centre`: its [`TopBar`], then one
-//! of its two sides, switched in the top bar or with `secondary-shift-p`
-//! ([`ToggleSide`](crate::keymap::ToggleSide)): its Panes, a row of tabs over the selected
-//! tab's split tree, a [`PaneView`] at each leaf; or its Pull requests (Penpot "Workspace ·
-//! Pull requests"), a [`PullRequestsView`] over the Repositories it links. Each workspace opens
+//! of its sides, switched in the top bar or with a shortcut: its Canvas, `secondary-shift-m`,
+//! its agents as cards (spec §15, [`CanvasView`]); its Panes, a row of tabs over the selected
+//! tab's split tree, a [`PaneView`] at each leaf; or its Pull requests, `secondary-shift-p`
+//! (Penpot "Workspace · Pull requests"), a [`PullRequestsView`] over the Repositories it links.
+//! Either shortcut shows the Panes when its side shows already. Each workspace opens
 //! on the side it showed last, remembered in the GUI's own state ([`gui_state`]); a new one
 //! opens on its Panes. Its Pull requests' asks, to open another Workspace's Pull requests,
 //! Settings or New workspace with a Repository picked, go on to the window.
@@ -23,7 +24,7 @@
 //! in the current folder of the pane it splits, a new tab or agent in the focused pane's, or
 //! the last pane here that had the keyboard, else in `~`: a workspace has no folder.
 //!
-//! While its Pull requests show, its panes stay attached but out of view: the tab and pane
+//! While its Canvas or its Pull requests show, its panes stay attached but out of view: the tab and pane
 //! shortcuts do nothing, and its panes count as unseen for alerts. A workspace with no tabs
 //! gets its shell tab once its Panes first show.
 //!
@@ -52,6 +53,7 @@ use gpui::{
 };
 
 use crate::api::{Api, PaneAt, Split, WorkspacePanes};
+use crate::canvas::{CanvasView, CardAction, CardRequest, agent_label, card_agent};
 use crate::connection::{Connection, DaemonEvent};
 use crate::group_menu::NewWorkspaceLinking;
 use crate::gui_state::{self, Side};
@@ -64,6 +66,7 @@ use crate::notice::Notice;
 use crate::overview::Snapshot;
 use crate::pane::{PaneRequest, PaneView};
 use crate::pull_requests::{OpenWorkspace, PullRequestsView, Scope};
+use crate::rename_agent::RenameAgentDialog;
 use crate::rereads::Rereads;
 use crate::sync_parts::OpenSettings;
 use crate::top_bar::TopBar;
@@ -109,6 +112,8 @@ pub struct WorkspaceView {
     close_dialog: DialogHandle,
     /// The panes whose close is under way; asking again meanwhile does nothing.
     closing_now: HashSet<PaneId>,
+    /// Names an agent something else.
+    rename: Entity<RenameAgentDialog>,
     /// The last read started.
     reading: Option<Task<()>>,
     /// Whether a read has landed yet.
@@ -122,9 +127,13 @@ pub struct WorkspaceView {
     focus: FocusHandle,
     /// The side shown.
     side: Side,
+    /// Its Canvas.
+    canvas: Entity<CanvasView>,
     /// Its Pull requests.
     pull_requests: Entity<PullRequestsView>,
     _events: Subscription,
+    /// Carries out what a card asks for.
+    _canvas: Subscription,
     /// Passes its Pull requests' asks on to the window.
     _pull_requests: [Subscription; 3],
 }
@@ -172,6 +181,11 @@ impl WorkspaceView {
                 cx.emit(ask.clone());
             }),
         ];
+        let canvas = cx.new(|cx| CanvasView::new(workspace, api.clone(), &connection, window, cx));
+        let cards = cx.subscribe_in(&canvas, window, |this, _, request, window, cx| {
+            this.on_card(*request, window, cx);
+        });
+        let rename = cx.new(|cx| RenameAgentDialog::new(api.clone(), window, cx));
         let mut view = WorkspaceView {
             workspace,
             top_bar,
@@ -190,18 +204,22 @@ impl WorkspaceView {
             closing: None,
             close_dialog: DialogHandle::new(false),
             closing_now: HashSet::new(),
+            rename,
             reading: None,
             read_once: false,
             panes_seen: false,
             rereads: Rereads::default(),
             focus: cx.focus_handle(),
             side,
+            canvas,
             pull_requests,
             _events: events,
+            _canvas: cards,
             _pull_requests: asks,
         };
         if !view.top_bar.is_archived() {
             view.reread(window, cx);
+            view.show_canvas(window, cx);
             if side == Side::PullRequests {
                 window.focus(&view.focus, cx);
             }
@@ -215,9 +233,9 @@ impl WorkspaceView {
         self.side
     }
 
-    /// Shows `side`, remembering it for the next start: its Pull requests take the keyboard,
-    /// so the shortcut toggles back; its Panes give it to the pane that last had it. An
-    /// archived workspace has no sides.
+    /// Shows `side`, remembering it for the next start: its Canvas and its Pull requests take the
+    /// keyboard, so the shortcut toggles back; its Panes give it to the pane that last had it.
+    /// An archived workspace has no sides.
     pub fn set_side(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
         if self.top_bar.is_archived() || self.side == side {
             return;
@@ -225,7 +243,9 @@ impl WorkspaceView {
         self.side = side;
         let workspace = self.workspace;
         gui_state::update(cx, |state| state.set_side(workspace, side));
+        self.show_canvas(window, cx);
         match side {
+            Side::Canvas => {}
             Side::PullRequests => window.focus(&self.focus, cx),
             Side::Panes => {
                 let shown = self.shown();
@@ -241,13 +261,23 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    /// Shows the other side.
-    pub fn toggle_side(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_side(self.side.other(), window, cx);
+    /// Shows `side`, or its Panes when `side` shows already.
+    pub fn toggle_side(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_side(self.side.toggled(side), window, cx);
     }
 
-    /// Shows `snapshot` on its Pull requests.
+    /// Tells its Canvas whether it shows, giving it the keyboard when it does.
+    fn show_canvas(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = self.side == Side::Canvas;
+        (self.canvas).update(cx, |canvas, cx| canvas.set_shown(shown, window, cx));
+        if shown {
+            window.focus(&self.canvas.focus_handle(cx), cx);
+        }
+    }
+
+    /// Shows `snapshot` on its Pull requests and its cards' counts.
     pub fn set_snapshot(&mut self, snapshot: Snapshot, cx: &mut Context<Self>) {
+        (self.canvas).update(cx, |canvas, cx| canvas.set_prs(&snapshot.prs, cx));
         (self.pull_requests).update(cx, |view, cx| view.set_snapshot(snapshot, cx));
     }
 
@@ -304,6 +334,53 @@ impl WorkspaceView {
         folders
     }
 
+    /// What the agents here are called, as last read: names the next one can't have.
+    pub fn agent_names(&self) -> Vec<String> {
+        (self.read.panes.iter())
+            .filter_map(|pane| pane.name.clone())
+            .collect()
+    }
+
+    /// Carries out what a card on its Canvas asks for.
+    fn on_card(&mut self, request: CardRequest, window: &mut Window, cx: &mut Context<Self>) {
+        let CardRequest { pane: id, action } = request;
+        // The canvas's copy of the pane has heard the messages since the last read.
+        let Some(pane) = self.canvas.read(cx).pane(id).cloned() else {
+            return;
+        };
+        match action {
+            CardAction::Show => self.reveal_pane(id, window, cx),
+            CardAction::Rename => self.rename(&pane, window, cx),
+            CardAction::CopyId => copy_id(id, window, cx),
+            CardAction::Close => self.ask_to_close(&pane, window, cx),
+        }
+    }
+
+    /// Opens Rename agent on `pane`'s agent, if it has one.
+    fn rename(&mut self, pane: &Pane, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(agent) = card_agent(pane) else {
+            return;
+        };
+        let name = agent_label(pane, agent);
+        (self.rename).update(cx, |dialog, cx| dialog.open(pane.id, name, window, cx));
+    }
+
+    /// Closes `pane`, asking first while it runs.
+    fn ask_to_close(&mut self, pane: &Pane, window: &mut Window, cx: &mut Context<Self>) {
+        let at = PaneAt {
+            workspace: self.workspace,
+            tab: pane.tab_id,
+            pane: pane.id,
+        };
+        if pane.state == AgentState::Exited {
+            self.close_pane(at, window, cx);
+            return;
+        }
+        self.closing = Some(at);
+        self.close_dialog.open(window, cx);
+        cx.notify();
+    }
+
     /// Opens a tab with a shell where a new pane starts ([`WorkspaceView::new_pane_folder`]),
     /// then shows it.
     pub fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -350,13 +427,13 @@ impl WorkspaceView {
                 let cwd = pane.folder.clone();
                 self.split_pane(Split { at, direction, cwd }, window, cx);
             }
-            PaneRequest::Close if pane.state == AgentState::Exited => {
-                self.close_pane(at, window, cx);
-            }
             PaneRequest::Close => {
-                self.closing = Some(at);
-                self.close_dialog.open(window, cx);
-                cx.notify();
+                let pane = pane.clone();
+                self.ask_to_close(&pane, window, cx);
+            }
+            PaneRequest::Rename => {
+                let pane = pane.clone();
+                self.rename(&pane, window, cx);
             }
             PaneRequest::RestartAgent => {
                 let Some(agent) = crate::pane::exited_agent(pane) else {
@@ -365,9 +442,7 @@ impl WorkspaceView {
                 let failure = format!("Couldn't restart {}", agent_name(agent));
                 self.respawn(pane.id, PaneRun::Agent, failure, window, cx);
             }
-            PaneRequest::CopyId => {
-                crate::notice::copy(at.pane.to_string(), "Copied pane id", window, cx);
-            }
+            PaneRequest::CopyId => copy_id(at.pane, window, cx),
             PaneRequest::ResumeHosted => {
                 let Some(last) = crate::pane::hosted_exit(pane) else {
                     return;
@@ -518,6 +593,22 @@ impl WorkspaceView {
         }
     }
 
+    /// Shows an agent just started: on the Canvas its card selected, else `pane` in `tab`.
+    pub fn show_launched(
+        &mut self,
+        tab: TabId,
+        pane: PaneId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.side != Side::Canvas {
+            return self.show_pane(tab, pane, window, cx);
+        }
+        self.selected = Some(tab);
+        self.canvas.update(cx, |canvas, cx| canvas.select(pane, cx));
+        self.reread(window, cx);
+    }
+
     /// Shows `tab` and focuses `pane` in it once a read has both: a pane just placed there.
     /// Its Panes show.
     pub fn show_pane(
@@ -599,7 +690,7 @@ impl WorkspaceView {
         }
     }
 
-    /// The panes it shows, left to right and top to bottom; none while its Pull requests show.
+    /// The panes it shows, left to right and top to bottom; none while another side shows.
     pub fn shown(&self) -> Vec<Entity<PaneView>> {
         if self.side != Side::Panes {
             return Vec::new();
@@ -646,6 +737,8 @@ impl WorkspaceView {
         };
         read.tabs.sort_by_key(|tab| tab.position);
         self.read = read;
+        let panes = self.read.panes.clone();
+        (self.canvas).update(cx, |canvas, cx| canvas.set_panes(panes, window, cx));
         self.status = Status::Ready;
         let kept = self
             .selected
@@ -720,7 +813,7 @@ impl WorkspaceView {
             .focus_next
             .and_then(|pane| self.panes.get(&pane))
             .cloned();
-        // Its Pull requests keep the keyboard while they show.
+        // Another side keeps the keyboard while it shows.
         if self.side != Side::Panes {
             return;
         }
@@ -821,10 +914,14 @@ impl WorkspaceView {
     /// [`PaneRequest::Close`]. Close pane's `on_click` runs on every confirm: the button, Enter
     /// on it, or Enter on the dialog, each closing the pane once.
     fn close_confirmation(&self, cx: &mut Context<Self>) -> Div {
-        let title = self
-            .closing
-            .and_then(|at| self.panes.get(&at.pane))
-            .map(|pane| pane.read(cx).title());
+        let title = self.closing.and_then(|at| match self.side {
+            // What its card calls it.
+            Side::Canvas => {
+                let pane = self.read.panes.iter().find(|pane| pane.id == at.pane)?;
+                Some(agent_label(pane, card_agent(pane)?))
+            }
+            _ => self.panes.get(&at.pane).map(|pane| pane.read(cx).title()),
+        });
         let what = title.map_or("What runs there".into(), |title| format!("“{title}”"));
         div().child(
             AlertDialog::new("close-pane")
@@ -892,6 +989,11 @@ pub fn tab_label(tab: &Tab, panes: &[Pane]) -> SharedString {
     }
 }
 
+/// Copies `pane`'s id, for `agentdeck agent send <pane>` and the like.
+fn copy_id(pane: PaneId, window: &mut Window, cx: &mut App) {
+    crate::notice::copy(pane.to_string(), "Copied pane id", window, cx);
+}
+
 /// Reports a failed action in a toast.
 pub fn failed(
     title: impl Into<SharedString>,
@@ -919,9 +1021,19 @@ impl Render for WorkspaceView {
             .flex_col()
             // Penpot `Centre`: TopBar, then a side.
             .child(top_bar)
-            .child(self.close_confirmation(cx));
+            .child(self.close_confirmation(cx))
+            .child(self.rename.clone());
         if archived {
             return view.child(self.archived_note(cx));
+        }
+        if self.side == Side::Canvas {
+            return match &self.status {
+                Status::Failed(reason) => view.child(self.message(reason.clone(), cx)),
+                // Penpot "Canvas — overview": TopBar / Separator / Canvas.
+                Status::Loading | Status::Ready => view
+                    .child(Separator::new())
+                    .child(div().flex_1().min_h_0().child(self.canvas.clone())),
+            };
         }
         if self.side == Side::PullRequests {
             return view.child(
@@ -982,9 +1094,9 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::rc::Rc;
 
-    use agentdeck_client::types::Pane;
+    use agentdeck_client::types::{CanvasNode, Pane};
     use agentdeck_client::ws::{Event, Remote};
-    use agentdeck_core::{Agent, AgentState, Ratio};
+    use agentdeck_core::{Agent, AgentState, PaneKind, Ratio};
     use brrritscold_core_gpui::{Root, Theme, ThemePreference};
     use gpui::{TestAppContext, VisualTestContext};
 
@@ -995,6 +1107,15 @@ mod tests {
     use crate::keymap::press_and_release;
     use crate::overview::fixtures::{id, tab};
     use crate::pane::fixtures::shell_pane;
+
+    /// The window's centre, which the view fills as it does in the shell.
+    struct Centre(Entity<WorkspaceView>);
+
+    impl Render for Centre {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().flex().child(self.0.clone())
+        }
+    }
 
     struct Harness {
         api: Arc<FakeApi>,
@@ -1049,7 +1170,8 @@ mod tests {
                     )
                 });
                 view = Some(workspace.clone());
-                Root::new(workspace, window, cx)
+                let centre = cx.new(|_| Centre(workspace));
+                Root::new(centre, window, cx)
             });
             let cx = VisualTestContext::from_window(*window, cx).into_mut();
             cx.run_until_parked();
@@ -2042,6 +2164,156 @@ mod tests {
                 assert_eq!(harness.closing(cx), None);
                 assert_eq!(harness.shown(cx), [id(7)]);
             }
+        }
+    }
+
+    mod canvas {
+        use gpui::{Modifiers, MouseButton};
+
+        use super::*;
+
+        /// `impl` in pane 7, in tab 1 beside a shell, pane 8, and `codex` in pane 9, in tab 2,
+        /// each with its place; the Canvas shown, drawn only as often as it asks to be.
+        fn open(cx: &mut TestAppContext) -> (Harness, &mut VisualTestContext) {
+            let agent = |n: u32, name: &str| Pane {
+                agent: Some(Agent::Claude),
+                kind: PaneKind::Agent,
+                name: Some(name.into()),
+                ..shell_pane(n, id(1))
+            };
+            let codex = Pane {
+                tab_id: id(2),
+                ..agent(9, "codex")
+            };
+            let tabs = vec![split_tab(1, 0, 7, 8), tab(2, id(1), 1, Some(id(9)))];
+            let panes = vec![agent(7, "impl"), shell_pane(8, id(1)), codex];
+            let (harness, cx) = Harness::open(tabs, panes, cx);
+            let node = |pane: u32, y| CanvasNode {
+                pane: Some(id(pane)),
+                channel: None,
+                x: 0.,
+                y,
+            };
+            harness
+                .api
+                .set_canvas(id(1), vec![node(7, 0.), node(9, 440.)]);
+            harness.act(
+                |view, window, cx| view.set_side(Side::Canvas, window, cx),
+                cx,
+            );
+            (harness, cx)
+        }
+
+        fn settle(harness: &Harness, cx: &mut VisualTestContext) {
+            for _ in 0..2 {
+                harness.draw(cx);
+                cx.run_until_parked();
+            }
+        }
+
+        /// Picks `item` in the menu a right-click on `card` opens.
+        fn pick(
+            harness: &Harness,
+            card: &'static str,
+            item: &'static str,
+            cx: &mut VisualTestContext,
+        ) {
+            let at = cx.debug_bounds(card).expect(card).center();
+            cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+            settle(harness, cx);
+            let at = cx.debug_bounds(item).expect(item).center();
+            cx.simulate_click(at, Modifiers::none());
+            settle(harness, cx);
+        }
+
+        #[gpui::test]
+        fn should_show_a_card_per_agent_and_no_pane(cx: &mut TestAppContext) {
+            let (harness, cx) = open(cx);
+
+            assert!(cx.debug_bounds("card impl").is_some());
+            assert!(cx.debug_bounds("card codex").is_some());
+            assert!(harness.shown(cx).is_empty());
+            assert_eq!(harness.focused(cx), None);
+        }
+
+        #[gpui::test]
+        fn should_show_a_cards_pane_focused_in_its_tab(cx: &mut TestAppContext) {
+            let (harness, cx) = open(cx);
+
+            pick(&harness, "card codex", "menu Show in Panes", cx);
+
+            assert_eq!(
+                harness.view.read_with(cx, |view, _| view.side()),
+                Side::Panes
+            );
+            assert_eq!(harness.selected(cx), Some(id(2)));
+            assert_eq!(harness.focused(cx), Some(id(9)));
+        }
+
+        #[gpui::test]
+        fn should_open_rename_agent_from_a_card_or_a_panes_menu(cx: &mut TestAppContext) {
+            let (harness, cx) = open(cx);
+            let naming = |cx: &mut VisualTestContext| {
+                let dialog = harness.view.read_with(cx, |view, _| view.rename.clone());
+                dialog.read_with(cx, |dialog, cx| dialog.naming(cx))
+            };
+
+            pick(&harness, "card impl", "menu Rename agent", cx);
+            assert_eq!(naming(cx), Some((id(7), "impl".into())));
+            cx.simulate_keystrokes("escape");
+            settle(&harness, cx);
+            assert_eq!(naming(cx), None);
+
+            harness.act(
+                |view, window, cx| view.set_side(Side::Panes, window, cx),
+                cx,
+            );
+            harness.request(0, PaneRequest::Rename, cx);
+            assert_eq!(naming(cx), Some((id(7), "impl".into())));
+        }
+
+        #[gpui::test]
+        fn should_close_a_cards_pane_after_asking(cx: &mut TestAppContext) {
+            let (harness, cx) = open(cx);
+
+            // Its tab was never shown, so it has no view of its own to name it.
+            pick(&harness, "card codex", "menu Close pane", cx);
+            assert_eq!(harness.closing(cx), Some(id(9)));
+            assert!(harness.closed().is_empty());
+
+            harness.act(|view, window, cx| view.confirm_close(window, cx), cx);
+            settle(&harness, cx);
+            assert_eq!(harness.closed(), [id(9)]);
+            assert!(cx.debug_bounds("card codex").is_none());
+        }
+
+        #[gpui::test]
+        fn should_keep_showing_when_an_agent_is_launched_and_select_it(cx: &mut TestAppContext) {
+            let (harness, cx) = open(cx);
+
+            harness.act(
+                |view, window, cx| view.show_launched(id(2), id(9), window, cx),
+                cx,
+            );
+
+            assert_eq!(
+                harness.view.read_with(cx, |view, _| view.side()),
+                Side::Canvas
+            );
+            let canvas = harness.view.read_with(cx, |view, _| view.canvas.clone());
+            assert_eq!(
+                canvas.read_with(cx, |canvas, _| canvas.selected()),
+                Some(id(9))
+            );
+        }
+
+        #[gpui::test]
+        fn should_name_the_agents_it_has(cx: &mut TestAppContext) {
+            let (harness, cx) = open(cx);
+
+            let names = harness.view.read_with(cx, |view, _| view.agent_names());
+
+            assert_eq!(names, ["impl", "codex"]);
         }
     }
 

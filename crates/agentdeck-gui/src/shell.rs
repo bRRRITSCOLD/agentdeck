@@ -61,7 +61,7 @@ use crate::edit_workspace::{EditTarget, EditWorkspaceDialog, Saved};
 use crate::frame;
 use crate::group_menu::NewWorkspaceLinking;
 use crate::gui_state::{self, Side};
-use crate::keymap::ToggleSide;
+use crate::keymap::{ToggleCanvas, TogglePullRequests};
 use crate::link_picker::{Choice, Offer};
 use crate::new_agent::{self, Launched, NewAgent, NewAgentDialog, Target, home_folder};
 use crate::new_workspace::{Created, NewWorkspaceDialog};
@@ -74,8 +74,8 @@ use crate::sidebar::{Alerts, Selection, SidebarEvent, SidebarView};
 use crate::sync_parts::OpenSettings;
 use crate::title_bar::{Close, Minimize, TitleBar, ToggleMaximize};
 use crate::top_bar::{
-    ArchiveWorkspace, DeleteWorkspace, EditWorkspace, LinkRepository, MuteWorkspace, ShowPanes,
-    ShowPullRequests, TopBar, UnarchiveWorkspace, UnmuteWorkspace,
+    ArchiveWorkspace, DeleteWorkspace, EditWorkspace, LinkRepository, MuteWorkspace, ShowCanvas,
+    ShowPanes, ShowPullRequests, TopBar, UnarchiveWorkspace, UnmuteWorkspace,
 };
 use crate::workspace::{WorkspaceView, failed};
 
@@ -403,7 +403,7 @@ impl Shell {
                         cx.new(|cx| NewWorkspaceDialog::new(api.clone(), &connection, window, cx));
                     let pull_requests =
                         cx.new(|cx| PullRequestsView::new(api.clone(), Scope::All, cx));
-                    let new_agent = cx.new(|_| NewAgentDialog::new(api.clone()));
+                    let new_agent = cx.new(|cx| NewAgentDialog::new(api.clone(), window, cx));
                     let edit =
                         cx.new(|cx| EditWorkspaceDialog::new(api.clone(), &connection, window, cx));
                     let delete = cx.new(|cx| DeleteWorkspaceDialog::new(api.clone(), window, cx));
@@ -550,7 +550,8 @@ impl Shell {
         let top_bar = TopBar::new(row.name.clone())
             .archived(row.archived)
             .muted(row.muted)
-            .prs(row.counts.prs);
+            .prs(row.counts.prs)
+            .agents(row.agents);
         let selected = row.id;
         // Archiving or unarchiving swaps the view: an archived one holds no terminals.
         if let Some(view) = &self.workspace
@@ -622,17 +623,22 @@ impl Shell {
         };
         // Where a new pane in the workspace starts, while it is shown (spec §11); else `~`.
         let shown = (self.workspace.as_ref()).filter(|view| view.read(cx).workspace() == workspace);
-        let (folder, panes) = shown.map_or_else(
-            || (home_folder(), Vec::new()),
+        let (folder, panes, names) = shown.map_or_else(
+            || (home_folder(), Vec::new(), Vec::new()),
             |view| {
                 let view = view.read(cx);
-                (view.new_pane_folder(window, cx), view.pane_folders())
+                (
+                    view.new_pane_folder(window, cx),
+                    view.pane_folders(),
+                    view.agent_names(),
+                )
             },
         );
         let target = Target {
             id: row.id,
             name: row.name.clone(),
             folder: folder.clone().into(),
+            names,
         };
         let home = std::env::home_dir();
         let folders = new_agent::folders(&folder, &panes, home.as_deref());
@@ -642,7 +648,7 @@ impl Shell {
     }
 
     /// Shows the workspace an agent was launched in, selecting it first if another view
-    /// shows, then the agent's tab, focusing its pane.
+    /// shows, then the agent: its card while the Canvas shows, else its tab, focusing its pane.
     fn show_launched(&mut self, launched: Launched, window: &mut Window, cx: &mut Context<Self>) {
         let Launched {
             workspace,
@@ -650,7 +656,7 @@ impl Shell {
             pane,
         } = launched;
         if let Some(view) = self.show_workspace(workspace, window, cx) {
-            view.update(cx, |view, cx| view.show_pane(tab, pane, window, cx));
+            view.update(cx, |view, cx| view.show_launched(tab, pane, window, cx));
         }
     }
 
@@ -683,7 +689,7 @@ impl Shell {
                     (view.read(cx).shown().iter()).any(|shown| shown.read(cx).id() == pane)
                 })
             }
-            // Nothing in a workspace shows a channel's pause yet (#483).
+            // Nothing in a workspace shows a channel's pause yet (#484).
             notifications::Target::Workspace(_) => false,
             notifications::Target::Pr(_) | notifications::Target::PullRequests => {
                 self.selection == Some(Selection::PullRequests)
@@ -757,12 +763,16 @@ impl Shell {
     }
 
     /// Shows `side` of the workspace shown.
-    fn show_side(&mut self, side: Option<Side>, window: &mut Window, cx: &mut Context<Self>) {
+    fn show_side(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(view) = &self.workspace {
-            view.update(cx, |view, cx| match side {
-                Some(side) => view.set_side(side, window, cx),
-                None => view.toggle_side(window, cx),
-            });
+            view.update(cx, |view, cx| view.set_side(side, window, cx));
+        }
+    }
+
+    /// Shows `side` of the workspace shown, or its Panes when `side` shows already.
+    fn toggle_side(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(view) = &self.workspace {
+            view.update(cx, |view, cx| view.toggle_side(side, window, cx));
         }
     }
 
@@ -1110,14 +1120,20 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &DeleteWorkspace, window, cx| {
                 this.delete_workspace(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &ShowCanvas, window, cx| {
+                this.show_side(Side::Canvas, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &ShowPanes, window, cx| {
-                this.show_side(Some(Side::Panes), window, cx);
+                this.show_side(Side::Panes, window, cx);
             }))
             .on_action(cx.listener(|this, _: &ShowPullRequests, window, cx| {
-                this.show_side(Some(Side::PullRequests), window, cx);
+                this.show_side(Side::PullRequests, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ToggleSide, window, cx| {
-                this.show_side(None, window, cx);
+            .on_action(cx.listener(|this, _: &ToggleCanvas, window, cx| {
+                this.toggle_side(Side::Canvas, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &TogglePullRequests, window, cx| {
+                this.toggle_side(Side::PullRequests, window, cx);
             }))
             .on_action(cx.listener(|this, _: &UnarchiveWorkspace, window, cx| {
                 if let Some((workspace, name, true)) = this.selected_workspace(cx) {
@@ -1811,7 +1827,7 @@ mod tests {
         }
     }
 
-    /// A Workspace's two sides, Panes and Pull requests, switched in its top bar.
+    /// A Workspace's sides, Canvas, Panes and Pull requests, switched in its top bar.
     mod side {
         use agentdeck_client::types::Workspace;
 
@@ -1868,13 +1884,14 @@ mod tests {
             harness.click(at, cx);
         }
 
-        /// Clicks `side` in the top bar's switch: Panes at its left end, Pull requests at its
-        /// right.
+        /// Clicks `side` in the top bar's switch: Canvas at its left end, Pull requests at its
+        /// right, Panes past Canvas's 70px.
         fn click_side(harness: &Harness, side: Side, cx: &mut VisualTestContext) {
             cx.update(|window, cx| window.draw(cx).clear(cx));
             let switch = cx.debug_bounds("side switch").expect("the switch");
             let x = match side {
-                Side::Panes => switch.left() + gpui::px(8.),
+                Side::Canvas => switch.left() + gpui::px(8.),
+                Side::Panes => switch.left() + gpui::px(100.),
                 Side::PullRequests => switch.right() - gpui::px(8.),
             };
             harness.click(gpui::point(x, switch.center().y), cx);
@@ -1935,6 +1952,37 @@ mod tests {
             cx.simulate_keystrokes("secondary-shift-p");
             harness.settle(cx);
             assert_eq!(showing(&harness, cx), Some((id(1), Side::Panes)));
+        }
+
+        #[gpui::test]
+        fn should_show_the_canvas_from_the_switch_and_secondary_shift_m(cx: &mut TestAppContext) {
+            let (harness, cx) = open(cx);
+            click_side(&harness, Side::Canvas, cx);
+            assert_eq!(showing(&harness, cx), Some((id(1), Side::Canvas)));
+            assert!(shows("canvas", cx));
+
+            // From one side's shortcut to the other's, then back to the Panes.
+            for (keys, side) in [
+                ("secondary-shift-p", Side::PullRequests),
+                ("secondary-shift-m", Side::Canvas),
+                ("secondary-shift-m", Side::Panes),
+            ] {
+                cx.simulate_keystrokes(keys);
+                harness.settle(cx);
+                assert_eq!(showing(&harness, cx), Some((id(1), side)), "{keys}");
+            }
+            assert!(!shows("canvas", cx));
+        }
+
+        #[gpui::test]
+        fn should_open_new_agent_from_the_canvas(cx: &mut TestAppContext) {
+            let (harness, cx) = open(cx);
+            click_side(&harness, Side::Canvas, cx);
+
+            click(&harness, "canvas new agent", cx);
+
+            let dialog = (harness.shell).read_with(cx, |shell, _| shell.new_agent.clone().unwrap());
+            assert!(dialog.read_with(cx, |dialog, _| dialog.is_open()));
         }
 
         #[gpui::test]

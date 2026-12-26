@@ -15,6 +15,7 @@
 use std::rc::Rc;
 
 use gpui::{Action, App, KeyBinding, KeyBindingContextPredicate, NoAction, actions};
+use gpui_base::actions::{Cancel, Confirm, SelectDown, SelectUp};
 
 /// The key context the workspace view sets; its shortcuts only apply inside it.
 pub const WORKSPACE: &str = "Workspace";
@@ -22,6 +23,12 @@ pub const WORKSPACE: &str = "Workspace";
 /// The key context a terminal sets; copy and paste only apply inside it, and Tab and Shift+Tab
 /// move focus everywhere but inside it.
 pub const TERMINAL: &str = "Terminal";
+
+/// The key context a Workspace's Canvas sets (spec §15): Tab, Enter and Escape are its own there.
+pub const CANVAS: &str = "Canvas";
+
+/// The key context an open context menu sets.
+pub const CONTEXT_MENU: &str = "ContextMenu";
 
 /// The key context a dialog with no text field sets around itself (New agent, the sign-in
 /// dialog): Enter while the dialog holds the keyboard runs its primary button
@@ -57,9 +64,18 @@ actions!(
         Paste,
         /// Runs a dialog's primary button: Enter in a dialog with no text field to take it.
         ConfirmDialog,
-        /// Shows the other side of the workspace shown: its Pull requests from its Panes, or
-        /// back.
-        ToggleSide,
+        /// Shows the Pull requests of the workspace shown, or its Panes when they show already.
+        TogglePullRequests,
+        /// Shows the Canvas of the workspace shown, or its Panes when it shows already.
+        ToggleCanvas,
+        /// Selects the canvas's next card, wrapping to the first.
+        NextCard,
+        /// Selects the canvas's previous card, wrapping to the last.
+        PreviousCard,
+        /// Does what a double-click on the card selected does.
+        OpenCard,
+        /// Selects no card.
+        ClearSelection,
     ]
 );
 
@@ -83,6 +99,8 @@ fn bindings(cx: &App) -> Vec<KeyBinding> {
     };
     let workspace = context(WORKSPACE);
     let terminal = context(TERMINAL);
+    let canvas = context(CANVAS);
+    let menu = context(CONTEXT_MENU);
     // Matches at gpui-base's dialog, as deep as its own `enter` (its `Confirm`, which
     // core-gpui's `Dialog` ignores), and is loaded after it, so it wins there.
     let dialog = context(&format!("{DIALOG} > Dialog"));
@@ -134,9 +152,32 @@ fn bindings(cx: &App) -> Vec<KeyBinding> {
         // p for Pull requests.
         (
             "secondary-shift-p".into(),
-            Box::new(ToggleSide),
+            Box::new(TogglePullRequests),
             workspace.clone(),
         ),
+        // m for map: a shell or an agent has no use for it, and c is Copy.
+        (
+            "secondary-shift-m".into(),
+            Box::new(ToggleCanvas),
+            workspace.clone(),
+        ),
+        ("tab".into(), Box::new(NextCard), canvas.clone()),
+        ("shift-tab".into(), Box::new(PreviousCard), canvas.clone()),
+        ("enter".into(), Box::new(OpenCard), canvas.clone()),
+        ("escape".into(), Box::new(ClearSelection), canvas),
+        ("down".into(), Box::new(SelectDown), menu.clone()),
+        ("up".into(), Box::new(SelectUp), menu.clone()),
+        (
+            "enter".into(),
+            Box::new(Confirm { secondary: false }),
+            menu.clone(),
+        ),
+        (
+            "space".into(),
+            Box::new(Confirm { secondary: false }),
+            menu.clone(),
+        ),
+        ("escape".into(), Box::new(Cancel), menu),
         ("secondary-shift-c".into(), Box::new(Copy), terminal.clone()),
         (
             "secondary-shift-v".into(),
@@ -234,7 +275,8 @@ mod tests {
                 .on_action(self.record(|_: &ClosePane| "close pane".into()))
                 .on_action(self.record(|_: &Copy| "copy".into()))
                 .on_action(self.record(|_: &Paste| "paste".into()))
-                .on_action(self.record(|_: &ToggleSide| "toggle side".into()))
+                .on_action(self.record(|_: &TogglePullRequests| "toggle pull requests".into()))
+                .on_action(self.record(|_: &ToggleCanvas| "toggle canvas".into()))
                 .child(focused)
         }
     }
@@ -301,9 +343,11 @@ mod tests {
         }
 
         #[gpui::test]
-        fn should_toggle_a_workspaces_side_on_secondary_shift_p(cx: &mut TestAppContext) {
-            assert_eq!(typed("secondary-shift-p", cx), ["toggle side"]);
-            assert_eq!(typed_in(false, "secondary-shift-p", cx), ["toggle side"]);
+        fn should_toggle_a_workspaces_sides_on_secondary_shift_p_and_m(cx: &mut TestAppContext) {
+            let sides = ["toggle pull requests", "toggle canvas"];
+            assert_eq!(typed("secondary-shift-p secondary-shift-m", cx), sides);
+            let outside = typed_in(false, "secondary-shift-p secondary-shift-m", cx);
+            assert_eq!(outside, sides);
         }
 
         #[gpui::test]
