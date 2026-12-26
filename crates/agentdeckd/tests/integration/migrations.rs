@@ -2,7 +2,8 @@
 //! migration, and a database from before the domain reset, one with a `tasks` table, is moved
 //! aside with its WAL and SHM files so the daemon starts empty. A database from the first
 //! migration loses its Workspaces' folder columns and keeps the rest; one from the second keeps
-//! its PRs, each as one you authored; one from the third names its agents.
+//! its PRs, each as one you authored; one from the third names its agents, and none is an
+//! orchestrator.
 
 use std::path::{Path, PathBuf};
 
@@ -320,6 +321,7 @@ mod agent_names {
                 .await
                 .expect("read the pane")
                 .into_inner();
+            assert!(!pane.orchestrator, "{id}");
             names.push(pane.name);
         }
         assert_eq!(

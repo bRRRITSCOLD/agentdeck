@@ -403,7 +403,10 @@ impl Api for Daemon {
         let client = self.client.clone();
         runtime::spawn(cx, async move {
             (client.pane_update().id(pane))
-                .body(PanePatch { name })
+                .body(PanePatch {
+                    name: Some(name),
+                    orchestrator: None,
+                })
                 .send()
                 .await
                 .map_err(ApiError::from)?;

@@ -670,6 +670,9 @@ pub mod types {
         ///Its agent's name (spec §14), unique in its Workspace: what channels and other agents call it. It stays with the pane until the user changes it; null for a shell that never ran an agent, and from a daemon before `API_VERSION` 34.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub name: ::std::option::Option<::std::string::String>,
+        ///Whether its agent is marked as an orchestrator, leading the agents it shares a channel with (spec §16). It stays with the pane as the name does; false from a daemon before `API_VERSION` 38.
+        #[serde(default)]
+        pub orchestrator: bool,
         ///The `owner/name` of `folder`'s git repo on GitHub, from its `upstream` remote, else its `origin`; null when neither is there.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub repository: ::std::option::Option<agentdeck_core::RepositoryName>,
@@ -708,11 +711,15 @@ pub mod types {
             Default::default()
         }
     }
-    ///`PATCH /v1/panes/{id}`.
-    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+    ///`PATCH /v1/panes/{id}`: at least one of its fields. Both change, or neither.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Default, PartialEq)]
     pub struct PanePatch {
         ///The agent's new name, as `POST /v1/panes` takes one.
-        pub name: ::std::string::String,
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub name: ::std::option::Option<::std::string::String>,
+        ///Whether its agent is an orchestrator (spec §16).
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub orchestrator: ::std::option::Option<bool>,
     }
     impl PanePatch {
         pub fn builder() -> builder::PanePatch {
@@ -3316,6 +3323,7 @@ pub mod types {
                 ::std::option::Option<::std::string::String>,
                 ::std::string::String,
             >,
+            orchestrator: ::std::result::Result<bool, ::std::string::String>,
             repository: ::std::result::Result<
                 ::std::option::Option<agentdeck_core::RepositoryName>,
                 ::std::string::String,
@@ -3349,6 +3357,7 @@ pub mod types {
                     last_hosted: Ok(Default::default()),
                     last_line: Ok(Default::default()),
                     name: Ok(Default::default()),
+                    orchestrator: Ok(Default::default()),
                     repository: Ok(Default::default()),
                     session_id: Ok(Default::default()),
                     state: Err("no value supplied for state".to_string()),
@@ -3499,6 +3508,16 @@ pub mod types {
                     .map_err(|e| format!("error converting supplied value for name: {e}"));
                 self
             }
+            pub fn orchestrator<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<bool>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.orchestrator = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for orchestrator: {e}"));
+                self
+            }
             pub fn repository<T>(mut self, value: T) -> Self
             where
                 T: ::std::convert::TryInto<::std::option::Option<agentdeck_core::RepositoryName>>,
@@ -3578,6 +3597,7 @@ pub mod types {
                     last_hosted: value.last_hosted?,
                     last_line: value.last_line?,
                     name: value.name?,
+                    orchestrator: value.orchestrator?,
                     repository: value.repository?,
                     session_id: value.session_id?,
                     state: value.state?,
@@ -3604,6 +3624,7 @@ pub mod types {
                     last_hosted: Ok(value.last_hosted),
                     last_line: Ok(value.last_line),
                     name: Ok(value.name),
+                    orchestrator: Ok(value.orchestrator),
                     repository: Ok(value.repository),
                     session_id: Ok(value.session_id),
                     state: Ok(value.state),
@@ -3683,24 +3704,39 @@ pub mod types {
         }
         #[derive(Clone, Debug)]
         pub struct PanePatch {
-            name: ::std::result::Result<::std::string::String, ::std::string::String>,
+            name: ::std::result::Result<
+                ::std::option::Option<::std::string::String>,
+                ::std::string::String,
+            >,
+            orchestrator: ::std::result::Result<::std::option::Option<bool>, ::std::string::String>,
         }
         impl ::std::default::Default for PanePatch {
             fn default() -> Self {
                 Self {
-                    name: Err("no value supplied for name".to_string()),
+                    name: Ok(Default::default()),
+                    orchestrator: Ok(Default::default()),
                 }
             }
         }
         impl PanePatch {
             pub fn name<T>(mut self, value: T) -> Self
             where
-                T: ::std::convert::TryInto<::std::string::String>,
+                T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
                 T::Error: ::std::fmt::Display,
             {
                 self.name = value
                     .try_into()
                     .map_err(|e| format!("error converting supplied value for name: {e}"));
+                self
+            }
+            pub fn orchestrator<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<::std::option::Option<bool>>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.orchestrator = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for orchestrator: {e}"));
                 self
             }
         }
@@ -3709,13 +3745,17 @@ pub mod types {
             fn try_from(
                 value: PanePatch,
             ) -> ::std::result::Result<Self, super::error::ConversionError> {
-                Ok(Self { name: value.name? })
+                Ok(Self {
+                    name: value.name?,
+                    orchestrator: value.orchestrator?,
+                })
             }
         }
         impl ::std::convert::From<super::PanePatch> for PanePatch {
             fn from(value: super::PanePatch) -> Self {
                 Self {
                     name: Ok(value.name),
+                    orchestrator: Ok(value.orchestrator),
                 }
             }
         }
@@ -5861,9 +5901,9 @@ impl Client {
     pub fn pane_delete(&self) -> builder::PaneDelete<'_> {
         builder::PaneDelete::new(self)
     }
-    ///Renames the pane's agent (spec §14). 400 `invalid_name`, 409 `name_taken` when another in the
+    ///Renames the pane's agent (spec §14), marks it as an orchestrator or takes the mark off (§16)
     ///
-    ///Workspace has the name, 409 `no_agent` for a shell that never ran an agent. Sends `changed` for the pane, then for each channel it is in.
+    ///or both at once. 400 `empty_patch` when it says neither and `invalid_name`, 409 `name_taken` when another in the Workspace has the name, 409 `no_agent` for a shell that never ran an agent. Sends `changed` for the pane, then, with a name, for each channel it is in.
     ///
     ///Sends a `PATCH` request to `/v1/panes/{id}`
     ///

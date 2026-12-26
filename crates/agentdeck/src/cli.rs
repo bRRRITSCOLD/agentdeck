@@ -139,6 +139,15 @@ pub enum AgentCommand {
         /// The new name: a-z, 0-9 and -, unique in its workspace.
         name: String,
     },
+    /// Mark an agent as an orchestrator: the canvas shows it leads the agents it shares a channel
+    /// with, its workers, and how many of them work or are blocked.
+    Orchestrator {
+        /// The pane: its id or a short id.
+        pane: String,
+        /// Take the mark off.
+        #[arg(long)]
+        off: bool,
+    },
     /// Stop a pane's agent and keep the pane: Restart agent in the app resumes it. In a shell
     /// pane, only the agent it hosts stops; the shell keeps running.
     Stop {

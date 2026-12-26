@@ -1035,6 +1035,11 @@
             "nullable": true,
             "type": "string"
           },
+          "orchestrator": {
+            "default": false,
+            "description": "Whether its agent is marked as an orchestrator, leading the agents it shares a channel with (spec §16). It stays with the pane as the name does; false from a daemon before `API_VERSION` 38.",
+            "type": "boolean"
+          },
           "repository": {
             "allOf": [
               {
@@ -1127,16 +1132,19 @@
         "type": "string"
       },
       "PanePatch": {
-        "description": "`PATCH /v1/panes/{id}`.",
+        "description": "`PATCH /v1/panes/{id}`: at least one of its fields. Both change, or neither.",
         "properties": {
           "name": {
             "description": "The agent's new name, as `POST /v1/panes` takes one.",
+            "nullable": true,
             "type": "string"
+          },
+          "orchestrator": {
+            "description": "Whether its agent is an orchestrator (spec §16).",
+            "nullable": true,
+            "type": "boolean"
           }
         },
-        "required": [
-          "name"
-        ],
         "type": "object"
       },
       "PaneRespawn": {
@@ -2757,7 +2765,7 @@
         "summary": "One pane, with its live title, state and current folder."
       },
       "patch": {
-        "description": "Workspace has the name, 409 `no_agent` for a shell that never ran an agent. Sends `changed` for the pane, then for each channel it is in.",
+        "description": "or both at once. 400 `empty_patch` when it says neither and `invalid_name`, 409 `name_taken` when another in the Workspace has the name, 409 `no_agent` for a shell that never ran an agent. Sends `changed` for the pane, then, with a name, for each channel it is in.",
         "operationId": "pane_update",
         "parameters": [
           {
@@ -2798,7 +2806,7 @@
             "$ref": "#/components/responses/Error"
           }
         },
-        "summary": "Renames the pane's agent (spec §14). 400 `invalid_name`, 409 `name_taken` when another in the"
+        "summary": "Renames the pane's agent (spec §14), marks it as an orchestrator or takes the mark off (§16),"
       }
     },
     "/v1/panes/{id}/input": {

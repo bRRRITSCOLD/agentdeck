@@ -1,5 +1,6 @@
-//! Channels, their members and messages, and the names agents go by (spec §14), with the stub
-//! agents: the rows, the events, and what is typed into each member's pane.
+//! Channels, their members and messages, and the names agents go by (spec §14), and which are
+//! orchestrators (§16), with the stub agents: the rows, the events, and what is typed into each
+//! member's pane.
 
 use std::time::Duration;
 
@@ -144,8 +145,24 @@ async fn close(client: &Client, pane: PaneId) {
 }
 
 async fn rename(client: &Client, pane: PaneId, name: &str) -> Result<Pane, Refused> {
-    let body = PanePatch { name: name.into() };
-    answer(client.pane_update().id(pane).body(body).send().await)
+    let patch = PanePatch {
+        name: Some(name.into()),
+        orchestrator: None,
+    };
+    change(client, pane, patch).await
+}
+
+/// Marks `pane`'s agent as an orchestrator, or takes the mark off.
+async fn mark(client: &Client, pane: PaneId, orchestrator: bool) -> Result<Pane, Refused> {
+    let patch = PanePatch {
+        name: None,
+        orchestrator: Some(orchestrator),
+    };
+    change(client, pane, patch).await
+}
+
+async fn change(client: &Client, pane: PaneId, patch: PanePatch) -> Result<Pane, Refused> {
+    answer(client.pane_update().id(pane).body(patch).send().await)
 }
 
 mod agent_names {
@@ -274,6 +291,135 @@ mod agent_names {
             .await
             .expect("its own name");
         assert_eq!(kept.name.as_deref(), Some("claude"));
+    }
+}
+
+mod orchestrators {
+    use super::*;
+
+    async fn read(daemon: &TestDaemon, pane: PaneId) -> Pane {
+        let pane = daemon.client.pane_get().id(pane).send().await;
+        pane.expect("read the pane").into_inner()
+    }
+
+    async fn pane_changed(ws: &mut Ws, pane: PaneId) {
+        ws.until(|frame| match frame {
+            Frame::Message(ServerMessage::Changed {
+                entity: Entity::Pane,
+                id,
+            }) if id == pane.to_string() => Some(()),
+            _ => None,
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn should_mark_an_agent_and_take_the_mark_off_200() {
+        let daemon = TestDaemon::start().await;
+        let client = &daemon.client;
+        let place = Place::new(&daemon).await;
+        let lead = place.launch(client, Agent::Claude).await;
+        assert!(!lead.orchestrator, "none is one until marked");
+        let mut ws = Ws::connect(&daemon).await;
+
+        let marked = mark(client, lead.id, true).await.expect("mark it");
+
+        assert!(marked.orchestrator);
+        assert_eq!(marked.name.as_deref(), Some("claude"), "its name stays");
+        pane_changed(&mut ws, lead.id).await;
+        assert!(read(&daemon, lead.id).await.orchestrator);
+
+        let plain = mark(client, lead.id, false).await.expect("take it off");
+
+        assert!(!plain.orchestrator);
+        pane_changed(&mut ws, lead.id).await;
+        assert!(!read(&daemon, lead.id).await.orchestrator);
+    }
+
+    #[tokio::test]
+    async fn should_keep_the_mark_when_its_agent_restarts_and_when_the_daemon_does() {
+        let daemon = TestDaemon::start().await;
+        let place = Place::new(&daemon).await;
+        let lead = place.launch(&daemon.client, Agent::Claude).await;
+        in_state(&daemon.client, lead.id, AgentState::Idle).await;
+        mark(&daemon.client, lead.id, true).await.expect("mark it");
+
+        let stopped = daemon.client.pane_stop().id(lead.id).send().await;
+        stopped.expect("stop the agent");
+        in_state(&daemon.client, lead.id, AgentState::Exited).await;
+        let again = PaneRespawn {
+            run: PaneRun::Agent,
+        };
+        let respawned = (daemon.client.pane_respawn().id(lead.id).body(again))
+            .send()
+            .await
+            .expect("restart the agent");
+        assert!(respawned.orchestrator);
+
+        let (_, dirs) = daemon.terminate();
+        let daemon = TestDaemon::start_in(dirs).await;
+
+        assert!(read(&daemon, lead.id).await.orchestrator);
+    }
+
+    #[tokio::test]
+    async fn should_refuse_a_shell_that_never_ran_an_agent_409() {
+        let daemon = TestDaemon::start().await;
+        let place = Place::new(&daemon).await;
+        let shell = place.spawn(&daemon.client, &sh("sleep 60")).await;
+
+        let refused = mark(&daemon.client, shell.id, true).await;
+
+        assert_eq!(
+            refused.map(|pane| pane.orchestrator),
+            Err((409, Some("no_agent".to_owned())))
+        );
+    }
+
+    #[tokio::test]
+    async fn should_change_the_name_and_the_mark_together_or_neither() {
+        let daemon = TestDaemon::start().await;
+        let client = &daemon.client;
+        let place = Place::new(&daemon).await;
+        let claude = place.launch(client, Agent::Claude).await;
+        place.launch(client, Agent::Codex).await;
+        let both = |name: &str| PanePatch {
+            name: Some(name.into()),
+            orchestrator: Some(true),
+        };
+
+        let refused = change(client, claude.id, both("codex")).await;
+
+        assert_eq!(
+            refused.map(|pane| pane.name),
+            Err((409, Some("name_taken".to_owned())))
+        );
+        assert!(!read(&daemon, claude.id).await.orchestrator);
+
+        let lead = change(client, claude.id, both("lead")).await.expect("both");
+
+        assert_eq!(
+            (lead.name.as_deref(), lead.orchestrator),
+            (Some("lead"), true)
+        );
+    }
+
+    #[tokio::test]
+    async fn should_refuse_a_change_of_nothing_400() {
+        let daemon = TestDaemon::start().await;
+        let place = Place::new(&daemon).await;
+        let claude = place.launch(&daemon.client, Agent::Claude).await;
+        let nothing = PanePatch {
+            name: None,
+            orchestrator: None,
+        };
+
+        let refused = change(&daemon.client, claude.id, nothing).await;
+
+        assert_eq!(
+            refused.map(|pane| pane.name),
+            Err((400, Some("empty_patch".to_owned())))
+        );
     }
 }
 

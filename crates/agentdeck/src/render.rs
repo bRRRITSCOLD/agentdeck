@@ -153,7 +153,11 @@ pub fn panes(panes: &[ListedPane]) -> String {
             let pane = &listed.pane;
             [
                 pane.id.to_string(),
-                pane.name.clone().unwrap_or_else(|| "-".to_owned()),
+                match (&pane.name, pane.orchestrator) {
+                    (Some(name), true) => format!("{name} (orchestrator)"),
+                    (Some(name), false) => name.clone(),
+                    (None, _) => "-".to_owned(),
+                },
                 listed.workspace.clone(),
                 listed.tab.clone(),
                 pane_agent(pane),
@@ -533,6 +537,7 @@ mod tests {
                     hosted_agent: None,
                     last_hosted: None,
                     last_line: None,
+                    orchestrator: false,
                     repository: None,
                     state_at: None,
                     id: id.parse().unwrap(),

@@ -306,9 +306,10 @@ pub(crate) async fn pane_respawn(
     Ok(HttpResponseOk(with_live_status(context, pane)))
 }
 
-/// Renames the pane's agent (spec §14). 400 `invalid_name`, 409 `name_taken` when another in the
-/// Workspace has the name, 409 `no_agent` for a shell that never ran an agent. Sends `changed`
-/// for the pane, then for each channel it is in.
+/// Renames the pane's agent (spec §14), marks it as an orchestrator or takes the mark off (§16),
+/// or both at once. 400 `empty_patch` when it says neither and `invalid_name`, 409 `name_taken`
+/// when another in the Workspace has the name, 409 `no_agent` for a shell that never ran an
+/// agent. Sends `changed` for the pane, then, with a name, for each channel it is in.
 #[endpoint { method = PATCH, path = "/v1/panes/{id}" }]
 pub(crate) async fn pane_update(
     rqctx: RequestContext<ApiContext>,
@@ -318,13 +319,27 @@ pub(crate) async fn pane_update(
 ) -> Result<HttpResponseOk<Pane>, HttpError> {
     let context = rqctx.context();
     let id = path.into_inner().id;
-    let name = body.into_inner().name;
-    check_agent_name(&name).map_err(invalid_name)?;
+    let patch = body.into_inner();
+    if patch.name.is_none() && patch.orchestrator.is_none() {
+        return Err(client_error(
+            ClientErrorStatusCode::BAD_REQUEST,
+            "empty_patch",
+            "say what to change: name, orchestrator or both".to_owned(),
+        ));
+    }
+    if let Some(name) = &patch.name {
+        check_agent_name(name).map_err(invalid_name)?;
+    }
     let (pane, channels) = context
         .db
         .call(move |c| {
-            let pane = db::panes::rename(c, id, &name)?;
-            Ok((pane, db::channels::of_pane(c, id)?))
+            let pane = db::panes::update(c, id, &patch)?;
+            // Channels show their members' names, so only a new one concerns them.
+            let channels = match patch.name {
+                Some(_) => db::channels::of_pane(c, id)?,
+                None => Vec::new(),
+            };
+            Ok((pane, channels))
         })
         .await?;
     context.events.changed(Entity::Pane, id);

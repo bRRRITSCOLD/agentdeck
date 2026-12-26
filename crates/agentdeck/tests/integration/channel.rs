@@ -274,6 +274,18 @@ mod agent_names {
         assert_eq!(listed[0]["name"], "boss");
     }
 
+    /// An agent may take the lead itself (spec §16).
+    #[test]
+    fn should_let_an_agent_make_itself_an_orchestrator_inside_its_pane() {
+        let env = TestEnv::new();
+        let web = web(&env);
+        let lead = launch(&env);
+
+        let marked = printed(inside(&env, &web, &lead, &["agent", "orchestrator", &lead]));
+
+        assert_eq!(marked, "claude is an orchestrator\n");
+    }
+
     #[test]
     fn should_refuse_a_name_another_agent_has() {
         let env = TestEnv::new();
