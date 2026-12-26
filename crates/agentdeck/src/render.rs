@@ -522,14 +522,19 @@ mod tests {
         fn listed(id: &str, kind: PaneKind, tab: &str) -> ListedPane {
             ListedPane {
                 pane: Pane {
+                    active_at: None,
                     agent: None,
                     argv: vec!["sh".into()],
+                    branch: None,
                     created_at: "2026-01-01T00:00:00Z".into(),
                     cwd: "/work/web".into(),
                     exit_code: None,
                     folder: "/work/web".into(),
                     hosted_agent: None,
                     last_hosted: None,
+                    last_line: None,
+                    repository: None,
+                    state_at: None,
                     id: id.parse().unwrap(),
                     kind,
                     name: None,

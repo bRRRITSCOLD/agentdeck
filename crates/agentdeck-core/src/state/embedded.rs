@@ -173,12 +173,60 @@ mod tests {
                 rules().evaluate(&Replay::of(&CLAUDE, turns_through(last)).observation())
             }
 
+            /// The last line under the state the screen shows, once `fixtures` are fed.
+            fn line_after(fixtures: &[&[u8]]) -> Option<String> {
+                let observation = Replay::of(&CLAUDE, fixtures).observation();
+                rules().last_line(rules().evaluate(&observation), &observation.rows)
+            }
+
+            fn line_through(last: &[u8]) -> Option<String> {
+                line_after(turns_through(last))
+            }
+
             fn turns_through(last: &[u8]) -> &'static [&'static [u8]] {
                 let end = TURNS
                     .iter()
                     .position(|fixture| std::ptr::eq(*fixture, last))
                     .expect("a fixture of the inline session");
                 &TURNS[..=end]
+            }
+
+            #[test]
+            fn should_have_no_last_line_at_a_fresh_prompt() {
+                assert_eq!(line_through(IDLE), None);
+            }
+
+            #[test]
+            fn should_leave_what_the_shell_printed_before_it_out_of_the_last_line() {
+                assert_eq!(line_after(&[b"$ ls\r\na.txt\r\n$ claude\r\n", IDLE]), None);
+            }
+
+            #[test]
+            fn should_show_the_prompt_as_the_last_line_until_it_replies() {
+                let line = line_through(THINKING);
+                assert_eq!(line.as_deref(), Some("❯ Reply with only the word ok."));
+            }
+
+            #[test]
+            fn should_show_a_replys_last_row_as_the_last_line() {
+                assert_eq!(line_through(REPLIED).as_deref(), Some("● ok"));
+                assert_eq!(line_through(QUOTED).as_deref(), Some("Enter to confirm"));
+            }
+
+            #[test]
+            fn should_show_a_running_commands_output_as_the_last_line() {
+                assert_eq!(line_through(COMMAND).as_deref(), Some("⎿ Running…"));
+                assert_eq!(line_through(COMMAND_DONE).as_deref(), Some("● hi"));
+            }
+
+            #[test]
+            fn should_show_the_question_of_a_dialog_as_the_last_line() {
+                assert_eq!(
+                    line_through(PERMISSION_PROMPT).as_deref(),
+                    Some("Do you want to proceed?")
+                );
+                let trust = line_after(&[TRUST_DIALOG]).expect("a line");
+                assert!(trust.starts_with("Quick safety check: "), "{trust}");
             }
 
             #[test]
@@ -303,6 +351,16 @@ mod tests {
                 const DECLINED: &[u8] =
                     include_bytes!("../../tests/fixtures/claude/fullscreen-declined.bytes");
 
+                #[test]
+                fn should_show_what_it_wrote_as_the_last_line_not_the_status_line() {
+                    let line = line_after(&[IDLE, WORKING]);
+                    let prompt = "❯ Use the Bash tool to run touch a.txt.";
+                    assert_eq!(line.as_deref(), Some(prompt));
+                    let line = line_after(&[IDLE, WORKING, PERMISSION_PROMPT, DECLINED]);
+                    let declined = "⎿ Interrupted · What should Claude do instead?";
+                    assert_eq!(line.as_deref(), Some(declined));
+                }
+
                 fn state_after(fixtures: &[&[u8]]) -> AgentState {
                     rules().evaluate(&Replay::of(&CLAUDE, fixtures).observation())
                 }
@@ -392,6 +450,42 @@ mod tests {
                     *row = format!("  {text}");
                 }
                 rows
+            }
+
+            /// The last line under the state the screen shows, once `fixtures` are fed.
+            fn line_after(fixtures: &[&[u8]]) -> Option<String> {
+                let observation = Replay::of(&CODEX, fixtures).observation();
+                rules().last_line(rules().evaluate(&observation), &observation.rows)
+            }
+
+            #[test]
+            fn should_have_no_last_line_at_a_fresh_prompt() {
+                assert_eq!(line_after(&[IDLE]), None);
+            }
+
+            #[test]
+            fn should_show_the_prompt_as_the_last_line_until_it_replies() {
+                let line = line_after(&[IDLE, THINKING]);
+                assert_eq!(line.as_deref(), Some("› Reply with only the word ok."));
+            }
+
+            #[test]
+            fn should_show_a_replys_last_row_as_the_last_line() {
+                let line = line_after(&[IDLE, THINKING, REPLIED]);
+                assert_eq!(line.as_deref(), Some("• ok"));
+                let line = line_after(&[IDLE, THINKING, REPLIED, COMMAND]);
+                assert_eq!(line.as_deref(), Some("• I’ll run the command as given."));
+                assert_eq!(line_after(&[RESUMED]).as_deref(), Some("• ok"));
+            }
+
+            #[test]
+            fn should_show_the_question_of_a_dialog_as_the_last_line() {
+                assert_eq!(
+                    line_after(PERMISSION).as_deref(),
+                    Some("Would you like to run the following command?")
+                );
+                let trust = line_after(&[TRUST_DIALOG]).expect("a line");
+                assert!(trust.starts_with("Trust this folder? "), "{trust}");
             }
 
             #[test]

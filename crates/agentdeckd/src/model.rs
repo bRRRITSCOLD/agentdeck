@@ -498,6 +498,22 @@ pub struct Pane {
     pub title: String,
     /// The exit code, once the process has exited.
     pub exit_code: Option<i64>,
+    /// What its agent last wrote, on one row, for its card on the canvas (spec §15): the question
+    /// while it is `blocked`, else the last row of its screen that isn't its own composer, borders
+    /// or hints. This, `active_at`, `state_at`, `branch` and `repository` aren't stored: they are
+    /// null after a daemon restart until the pane prints, and from a daemon before `API_VERSION`
+    /// 36. Null for a shell hosting no agent.
+    pub last_line: Option<String>,
+    /// When its agent last printed, by the rule that decides `working` (spec §7): an echo of what
+    /// the user types and a redraw don't count. Null for a shell hosting no agent.
+    pub active_at: Option<String>,
+    /// When `state` last changed.
+    pub state_at: Option<String>,
+    /// The branch `folder` has checked out; null outside a git repo and on a detached `HEAD`.
+    pub branch: Option<String>,
+    /// The `owner/name` of `folder`'s git repo on GitHub, from its `upstream` remote, else its
+    /// `origin`; null when neither is there.
+    pub repository: Option<RepositoryName>,
     /// When the pane was created.
     pub created_at: String,
 }
@@ -620,6 +636,29 @@ pub struct MemberRole {
     /// `member` when absent.
     #[serde(default)]
     pub role: ChannelRole,
+}
+
+/// Where things are on a Workspace's canvas (spec §15). A `PATCH` holds the nodes to place.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Canvas {
+    /// Its nodes.
+    pub nodes: Vec<CanvasNode>,
+}
+
+/// A card or a hub on the canvas: one of `pane` and `channel`, and its place.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CanvasNode {
+    /// The pane whose agent the card is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane: Option<PaneId>,
+    /// The channel the hub is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<ChannelId>,
+    /// How far right of the canvas's origin its place is, in units of a pixel at 100% zoom: a
+    /// card's top left corner, a hub's middle.
+    pub x: f64,
+    /// How far below the canvas's origin.
+    pub y: f64,
 }
 
 /// Something posted to a channel.

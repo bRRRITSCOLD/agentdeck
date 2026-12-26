@@ -202,11 +202,19 @@ impl Terminals {
                 state,
                 hosted,
                 folder,
+                folder_read,
                 left,
             } = pane.observe(now);
             let id = pane.id();
             if let Some(folder) = folder {
                 self.shared.save_folder(id, &folder).await;
+            }
+            if folder_read {
+                // Not awaited: a slow `git` mustn't hold up the other panes' states.
+                let terminals = self.clone();
+                self.shared
+                    .runtime
+                    .spawn(async move { terminals.refresh_checkout(id).await });
             }
             if let Some((state, title)) = state {
                 let saved = self
@@ -234,6 +242,18 @@ impl Terminals {
         let moved = self.get(id).and_then(|pane| pane.refresh_folder());
         if let Some(folder) = moved {
             self.shared.save_folder(id, &folder).await;
+        }
+    }
+
+    /// Reads what live pane `id`'s last known folder has checked out and, when that changed,
+    /// tells clients (spec §15). Nothing for a pane this daemon doesn't hold.
+    pub async fn refresh_checkout(&self, id: PaneId) {
+        let Some(pane) = self.get(id) else {
+            return;
+        };
+        let read = tokio::task::spawn_blocking(move || pane.read_checkout()).await;
+        if read.unwrap_or(false) {
+            self.shared.events.changed(Entity::Pane, id);
         }
     }
 

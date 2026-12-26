@@ -4,6 +4,7 @@
 //! bearer token gets 401 before anything else about it is looked at. An expected domain
 //! failure is its own status with an `error_code`; see [`client_error`].
 
+mod canvas;
 mod channels;
 mod github;
 mod health;
@@ -83,6 +84,8 @@ pub fn api() -> ApiDescription<ApiContext> {
         api.register(tabs::tab_create),
         api.register(tabs::tab_update),
         api.register(tabs::tab_delete),
+        api.register(canvas::canvas_get),
+        api.register(canvas::canvas_update),
         api.register(channels::channel_list),
         api.register(channels::channel_create),
         api.register(channels::channel_get),
@@ -263,7 +266,7 @@ mod tests {
         /// `openapi.json`'s fingerprint when [`agentdeck_core::API_VERSION`] was last set,
         /// and that version. Clients tell an older daemon by its API version, so a route or
         /// field added without a bump would go unnoticed: they would call it and get a 404.
-        const FINGERPRINT_AT_API_VERSION: (u64, u32) = (0x8424_5c5d_e9e1_b62d, 35);
+        const FINGERPRINT_AT_API_VERSION: (u64, u32) = (0x9384_a326_2ace_b99d, 36);
 
         /// FNV-1a: stable across Rust releases, unlike `DefaultHasher`.
         fn fingerprint(text: &str) -> u64 {

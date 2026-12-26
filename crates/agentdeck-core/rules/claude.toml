@@ -60,3 +60,27 @@ title_regex = '^✳'
 
 [settle]
 min_ms = 400
+
+# What a card shows (spec §15). While a turn runs, a spinner row (`✶ Billowing…`), its tip and its
+# task list sit between the reply and the composer, whose prompt is the last `❯` (or `!` in Bash
+# mode) at the left edge; the borders, the key hints and the status line are around it. Replies
+# are indented or start with `●`, so only Claude Code's own rows start at the edge with these.
+# The inline TUI draws under what the shell printed before it, so nothing above the banner counts.
+[line]
+above = ['^\s*[▀-▟]+\s+Claude Code v\d']
+question = [
+  '^\s*Do you want to ',
+  '^\s*Quick safety check: ',   # the folder trust dialog, whose question wraps
+  '\?$',
+]
+below = [
+  '^[❯!]',
+  '^[·✢✳✶✻✽*] .*…',
+]
+skip = [
+  '^[─╌]{3}',
+  '^[·✢✳✶✻✽*] \S+ for \d',     # `✻ Crunched for 1s · done 5:27 PM`
+  '^▝▜█',                       # the rest of the banner: the model, then the folder
+  '^ ▝▝ ',
+  '· /effort$',
+]

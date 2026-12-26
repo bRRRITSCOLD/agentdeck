@@ -43,3 +43,23 @@ program_status = ["idle", "done", "error"]
 
 [settle]
 min_ms = 400
+
+# What a card shows (spec §15). While a turn runs, a status row (`• Working (2s • esc to
+# interrupt)`) sits above the composer, whose prompt is the last `›` at the left edge; the model,
+# the folder and the key hints are under it.
+[line]
+above = ['^\s+>_ OpenAI Codex ']
+question = [
+  '^\s*Would you like to ',      # above the `Reason:` it gives, which can be a question too
+  '^\s*Trust this folder\?',
+  '\?$',
+]
+below = [
+  '^›',
+  '^• .*esc to interrupt\)',
+]
+skip = [
+  '^\s+Worked for ',
+  '^ {5}[/~]\S*$',               # the folder under the banner, and the drawing of a fresh one
+  '^[\s\x{2800}-\x{28FF}]+$',
+]

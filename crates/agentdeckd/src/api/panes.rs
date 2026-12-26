@@ -102,8 +102,8 @@ fn exited(id: PaneId) -> HttpError {
 }
 
 /// The stored pane, with the live title, state, exit code, hosted agent and folder while this
-/// daemon holds it (they reach the database a little later), and the agent it hosted last,
-/// which only the live pane knows.
+/// daemon holds it (they reach the database a little later), and what only the live pane knows:
+/// the agent it hosted last and what its card shows.
 fn with_live_status(context: &ApiContext, mut pane: Pane) -> Pane {
     if let Some(live) = context.terminals.get(pane.id) {
         let status = live.status();
@@ -112,6 +112,11 @@ fn with_live_status(context: &ApiContext, mut pane: Pane) -> Pane {
         pane.exit_code = status.exit_code;
         pane.hosted_agent = status.hosted;
         pane.last_hosted = status.last_hosted;
+        pane.last_line = status.last_line;
+        pane.active_at = status.active_at;
+        pane.state_at = status.state_at;
+        pane.branch = status.checkout.branch;
+        pane.repository = status.checkout.repository;
         pane.folder = live.folder().to_string_lossy().into_owned();
     }
     pane
@@ -201,7 +206,7 @@ fn spawn_error(err: SpawnError) -> HttpError {
 ///
 /// The folder is read now: the folder its shell last reported with OSC 7, else its process's
 /// working directory, else the one last known. A pane whose folder moved is saved there, and
-/// `changed` goes out for it.
+/// `changed` goes out for it, as it does when the folder's branch or Repository changed.
 #[endpoint { method = GET, path = "/v1/panes/{id}" }]
 pub(crate) async fn pane_get(
     rqctx: RequestContext<ApiContext>,
@@ -211,6 +216,7 @@ pub(crate) async fn pane_get(
     let context = rqctx.context();
     let id = path.into_inner().id;
     context.terminals.refresh_folder(id).await;
+    context.terminals.refresh_checkout(id).await;
     let pane = context.db.call(move |c| db::panes::get(c, id)).await?;
     Ok(HttpResponseOk(with_live_status(context, pane)))
 }

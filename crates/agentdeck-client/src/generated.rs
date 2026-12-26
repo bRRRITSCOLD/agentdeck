@@ -30,6 +30,36 @@ pub mod types {
             Default::default()
         }
     }
+    ///Where things are on a Workspace's canvas (spec §15). A `PATCH` holds the nodes to place.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+    pub struct Canvas {
+        ///Its nodes.
+        pub nodes: ::std::vec::Vec<CanvasNode>,
+    }
+    impl Canvas {
+        pub fn builder() -> builder::Canvas {
+            Default::default()
+        }
+    }
+    ///A card or a hub on the canvas: one of `pane` and `channel`, and its place.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+    pub struct CanvasNode {
+        ///The channel the hub is.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub channel: ::std::option::Option<agentdeck_core::ChannelId>,
+        ///The pane whose agent the card is.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub pane: ::std::option::Option<agentdeck_core::PaneId>,
+        ///How far right of the canvas's origin its place is, in units of a pixel at 100% zoom: a card's top left corner, a hub's middle.
+        pub x: f64,
+        ///How far below the canvas's origin.
+        pub y: f64,
+    }
+    impl CanvasNode {
+        pub fn builder() -> builder::CanvasNode {
+            Default::default()
+        }
+    }
     ///A named place in a Workspace where its agents and the user post (spec §14).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
     pub struct Channel {
@@ -581,11 +611,17 @@ pub mod types {
     ///A terminal in a tab, running an agent CLI or a shell.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
     pub struct Pane {
+        ///When its agent last printed, by the rule that decides `working` (spec §7): an echo of what the user types and a redraw don't count. Null for a shell hosting no agent.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub active_at: ::std::option::Option<::std::string::String>,
         ///Which agent, for agent panes.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub agent: ::std::option::Option<agentdeck_core::Agent>,
         ///The command as first launched. A resumed pane runs its agent's resume command, or a fresh shell, instead.
         pub argv: ::std::vec::Vec<::std::string::String>,
+        ///The branch `folder` has checked out; null outside a git repo and on a detached `HEAD`.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub branch: ::std::option::Option<::std::string::String>,
         ///When the pane was created.
         pub created_at: ::std::string::String,
         ///The working directory its process was launched in: by `POST /v1/panes`, or by its last `POST /v1/panes/{id}/respawn`. A respawn resumes its agent's session here, since the session started here (spec §4).
@@ -605,14 +641,23 @@ pub mod types {
         ///The agent a shell pane hosted last, once it has left and the shell is back: which one, and its session when the daemon found it. Null while the pane hosts an agent, before it hosted any, once its shell exits and after a daemon restart (spec §3, §7).
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub last_hosted: ::std::option::Option<LastHosted>,
+        ///What its agent last wrote, on one row, for its card on the canvas (spec §15): the question while it is `blocked`, else the last row of its screen that isn't its own composer, borders or hints. This, `active_at`, `state_at`, `branch` and `repository` aren't stored: they are null after a daemon restart until the pane prints, and from a daemon before `API_VERSION` 36. Null for a shell hosting no agent.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub last_line: ::std::option::Option<::std::string::String>,
         ///Its agent's name (spec §14), unique in its Workspace: what channels and other agents call it. It stays with the pane until the user changes it; null for a shell that never ran an agent, and from a daemon before `API_VERSION` 34.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub name: ::std::option::Option<::std::string::String>,
+        ///The `owner/name` of `folder`'s git repo on GitHub, from its `upstream` remote, else its `origin`; null when neither is there.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub repository: ::std::option::Option<agentdeck_core::RepositoryName>,
         ///The agent's session id: chosen at launch for `claude`, found after launch for `codex` (null until Codex has written its session file).
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub session_id: ::std::option::Option<::std::string::String>,
         ///The agent state; a shell is `working` while it prints and `unknown` otherwise.
         pub state: agentdeck_core::AgentState,
+        ///When `state` last changed.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub state_at: ::std::option::Option<::std::string::String>,
         ///The tab it belongs to.
         pub tab_id: agentdeck_core::TabId,
         ///The title the program set, or empty.
@@ -1372,6 +1417,134 @@ pub mod types {
             fn from(value: super::AppearanceSettings) -> Self {
                 Self {
                     theme: Ok(value.theme),
+                }
+            }
+        }
+        #[derive(Clone, Debug)]
+        pub struct Canvas {
+            nodes: ::std::result::Result<::std::vec::Vec<super::CanvasNode>, ::std::string::String>,
+        }
+        impl ::std::default::Default for Canvas {
+            fn default() -> Self {
+                Self {
+                    nodes: Err("no value supplied for nodes".to_string()),
+                }
+            }
+        }
+        impl Canvas {
+            pub fn nodes<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<::std::vec::Vec<super::CanvasNode>>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.nodes = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for nodes: {e}"));
+                self
+            }
+        }
+        impl ::std::convert::TryFrom<Canvas> for super::Canvas {
+            type Error = super::error::ConversionError;
+            fn try_from(
+                value: Canvas,
+            ) -> ::std::result::Result<Self, super::error::ConversionError> {
+                Ok(Self {
+                    nodes: value.nodes?,
+                })
+            }
+        }
+        impl ::std::convert::From<super::Canvas> for Canvas {
+            fn from(value: super::Canvas) -> Self {
+                Self {
+                    nodes: Ok(value.nodes),
+                }
+            }
+        }
+        #[derive(Clone, Debug)]
+        pub struct CanvasNode {
+            channel: ::std::result::Result<
+                ::std::option::Option<agentdeck_core::ChannelId>,
+                ::std::string::String,
+            >,
+            pane: ::std::result::Result<
+                ::std::option::Option<agentdeck_core::PaneId>,
+                ::std::string::String,
+            >,
+            x: ::std::result::Result<f64, ::std::string::String>,
+            y: ::std::result::Result<f64, ::std::string::String>,
+        }
+        impl ::std::default::Default for CanvasNode {
+            fn default() -> Self {
+                Self {
+                    channel: Ok(Default::default()),
+                    pane: Ok(Default::default()),
+                    x: Err("no value supplied for x".to_string()),
+                    y: Err("no value supplied for y".to_string()),
+                }
+            }
+        }
+        impl CanvasNode {
+            pub fn channel<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<::std::option::Option<agentdeck_core::ChannelId>>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.channel = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for channel: {e}"));
+                self
+            }
+            pub fn pane<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<::std::option::Option<agentdeck_core::PaneId>>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.pane = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for pane: {e}"));
+                self
+            }
+            pub fn x<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<f64>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.x = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for x: {e}"));
+                self
+            }
+            pub fn y<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<f64>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.y = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for y: {e}"));
+                self
+            }
+        }
+        impl ::std::convert::TryFrom<CanvasNode> for super::CanvasNode {
+            type Error = super::error::ConversionError;
+            fn try_from(
+                value: CanvasNode,
+            ) -> ::std::result::Result<Self, super::error::ConversionError> {
+                Ok(Self {
+                    channel: value.channel?,
+                    pane: value.pane?,
+                    x: value.x?,
+                    y: value.y?,
+                })
+            }
+        }
+        impl ::std::convert::From<super::CanvasNode> for CanvasNode {
+            fn from(value: super::CanvasNode) -> Self {
+                Self {
+                    channel: Ok(value.channel),
+                    pane: Ok(value.pane),
+                    x: Ok(value.x),
+                    y: Ok(value.y),
                 }
             }
         }
@@ -2996,12 +3169,20 @@ pub mod types {
         }
         #[derive(Clone, Debug)]
         pub struct Pane {
+            active_at: ::std::result::Result<
+                ::std::option::Option<::std::string::String>,
+                ::std::string::String,
+            >,
             agent: ::std::result::Result<
                 ::std::option::Option<agentdeck_core::Agent>,
                 ::std::string::String,
             >,
             argv: ::std::result::Result<
                 ::std::vec::Vec<::std::string::String>,
+                ::std::string::String,
+            >,
+            branch: ::std::result::Result<
+                ::std::option::Option<::std::string::String>,
                 ::std::string::String,
             >,
             created_at: ::std::result::Result<::std::string::String, ::std::string::String>,
@@ -3018,8 +3199,16 @@ pub mod types {
                 ::std::option::Option<super::LastHosted>,
                 ::std::string::String,
             >,
+            last_line: ::std::result::Result<
+                ::std::option::Option<::std::string::String>,
+                ::std::string::String,
+            >,
             name: ::std::result::Result<
                 ::std::option::Option<::std::string::String>,
+                ::std::string::String,
+            >,
+            repository: ::std::result::Result<
+                ::std::option::Option<agentdeck_core::RepositoryName>,
                 ::std::string::String,
             >,
             session_id: ::std::result::Result<
@@ -3027,14 +3216,20 @@ pub mod types {
                 ::std::string::String,
             >,
             state: ::std::result::Result<agentdeck_core::AgentState, ::std::string::String>,
+            state_at: ::std::result::Result<
+                ::std::option::Option<::std::string::String>,
+                ::std::string::String,
+            >,
             tab_id: ::std::result::Result<agentdeck_core::TabId, ::std::string::String>,
             title: ::std::result::Result<::std::string::String, ::std::string::String>,
         }
         impl ::std::default::Default for Pane {
             fn default() -> Self {
                 Self {
+                    active_at: Ok(Default::default()),
                     agent: Ok(Default::default()),
                     argv: Err("no value supplied for argv".to_string()),
+                    branch: Ok(Default::default()),
                     created_at: Err("no value supplied for created_at".to_string()),
                     cwd: Err("no value supplied for cwd".to_string()),
                     exit_code: Ok(Default::default()),
@@ -3043,15 +3238,28 @@ pub mod types {
                     id: Err("no value supplied for id".to_string()),
                     kind: Err("no value supplied for kind".to_string()),
                     last_hosted: Ok(Default::default()),
+                    last_line: Ok(Default::default()),
                     name: Ok(Default::default()),
+                    repository: Ok(Default::default()),
                     session_id: Ok(Default::default()),
                     state: Err("no value supplied for state".to_string()),
+                    state_at: Ok(Default::default()),
                     tab_id: Err("no value supplied for tab_id".to_string()),
                     title: Err("no value supplied for title".to_string()),
                 }
             }
         }
         impl Pane {
+            pub fn active_at<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.active_at = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for active_at: {e}"));
+                self
+            }
             pub fn agent<T>(mut self, value: T) -> Self
             where
                 T: ::std::convert::TryInto<::std::option::Option<agentdeck_core::Agent>>,
@@ -3070,6 +3278,16 @@ pub mod types {
                 self.argv = value
                     .try_into()
                     .map_err(|e| format!("error converting supplied value for argv: {e}"));
+                self
+            }
+            pub fn branch<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.branch = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for branch: {e}"));
                 self
             }
             pub fn created_at<T>(mut self, value: T) -> Self
@@ -3152,6 +3370,16 @@ pub mod types {
                     .map_err(|e| format!("error converting supplied value for last_hosted: {e}"));
                 self
             }
+            pub fn last_line<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.last_line = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for last_line: {e}"));
+                self
+            }
             pub fn name<T>(mut self, value: T) -> Self
             where
                 T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
@@ -3160,6 +3388,16 @@ pub mod types {
                 self.name = value
                     .try_into()
                     .map_err(|e| format!("error converting supplied value for name: {e}"));
+                self
+            }
+            pub fn repository<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<::std::option::Option<agentdeck_core::RepositoryName>>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.repository = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for repository: {e}"));
                 self
             }
             pub fn session_id<T>(mut self, value: T) -> Self
@@ -3180,6 +3418,16 @@ pub mod types {
                 self.state = value
                     .try_into()
                     .map_err(|e| format!("error converting supplied value for state: {e}"));
+                self
+            }
+            pub fn state_at<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.state_at = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for state_at: {e}"));
                 self
             }
             pub fn tab_id<T>(mut self, value: T) -> Self
@@ -3207,8 +3455,10 @@ pub mod types {
             type Error = super::error::ConversionError;
             fn try_from(value: Pane) -> ::std::result::Result<Self, super::error::ConversionError> {
                 Ok(Self {
+                    active_at: value.active_at?,
                     agent: value.agent?,
                     argv: value.argv?,
+                    branch: value.branch?,
                     created_at: value.created_at?,
                     cwd: value.cwd?,
                     exit_code: value.exit_code?,
@@ -3217,9 +3467,12 @@ pub mod types {
                     id: value.id?,
                     kind: value.kind?,
                     last_hosted: value.last_hosted?,
+                    last_line: value.last_line?,
                     name: value.name?,
+                    repository: value.repository?,
                     session_id: value.session_id?,
                     state: value.state?,
+                    state_at: value.state_at?,
                     tab_id: value.tab_id?,
                     title: value.title?,
                 })
@@ -3228,8 +3481,10 @@ pub mod types {
         impl ::std::convert::From<super::Pane> for Pane {
             fn from(value: super::Pane) -> Self {
                 Self {
+                    active_at: Ok(value.active_at),
                     agent: Ok(value.agent),
                     argv: Ok(value.argv),
+                    branch: Ok(value.branch),
                     created_at: Ok(value.created_at),
                     cwd: Ok(value.cwd),
                     exit_code: Ok(value.exit_code),
@@ -3238,9 +3493,12 @@ pub mod types {
                     id: Ok(value.id),
                     kind: Ok(value.kind),
                     last_hosted: Ok(value.last_hosted),
+                    last_line: Ok(value.last_line),
                     name: Ok(value.name),
+                    repository: Ok(value.repository),
                     session_id: Ok(value.session_id),
                     state: Ok(value.state),
+                    state_at: Ok(value.state_at),
                     tab_id: Ok(value.tab_id),
                     title: Ok(value.title),
                 }
@@ -5426,7 +5684,7 @@ impl Client {
     }
     ///One pane, with its live title, state and current folder
     ///
-    ///The folder is read now: the folder its shell last reported with OSC 7, else its process's working directory, else the one last known. A pane whose folder moved is saved there, and `changed` goes out for it.
+    ///The folder is read now: the folder its shell last reported with OSC 7, else its process's working directory, else the one last known. A pane whose folder moved is saved there, and `changed` goes out for it, as it does when the folder's branch or Repository changed.
     ///
     ///Sends a `GET` request to `/v1/panes/{id}`
     ///
@@ -5807,6 +6065,40 @@ impl Client {
     ///```
     pub fn workspace_archive(&self) -> builder::WorkspaceArchive<'_> {
         builder::WorkspaceArchive::new(self)
+    }
+    ///Where each card and hub of a Workspace's canvas is. One that was never placed isn't in it
+    ///
+    ///Sends a `GET` request to `/v1/workspaces/{id}/canvas`
+    ///
+    ///Arguments:
+    ///- `id`: The entity's id.
+    ///```ignore
+    ///let response = client.canvas_get()
+    ///    .id(id)
+    ///    .send()
+    ///    .await;
+    ///```
+    pub fn canvas_get(&self) -> builder::CanvasGet<'_> {
+        builder::CanvasGet::new(self)
+    }
+    ///Places the nodes it names, all or nothing, and leaves the rest where they are. Answers the
+    ///
+    ///whole canvas and sends `changed canvas`, but for a request that names none. Refusals: 400 `unknown_pane` and `unknown_channel` for one that isn't the Workspace's, `invalid_node` for one that names both or neither, or is more than 1000000 units out.
+    ///
+    ///Sends a `PATCH` request to `/v1/workspaces/{id}/canvas`
+    ///
+    ///Arguments:
+    ///- `id`: The entity's id.
+    ///- `body`
+    ///```ignore
+    ///let response = client.canvas_update()
+    ///    .id(id)
+    ///    .body(body)
+    ///    .send()
+    ///    .await;
+    ///```
+    pub fn canvas_update(&self) -> builder::CanvasUpdate<'_> {
+        builder::CanvasUpdate::new(self)
     }
     ///Makes a channel in a Workspace, with its first members if any: all or nothing. Refusals:
     ///
@@ -9026,6 +9318,164 @@ pub mod builder {
                 .build()?;
             let info = OperationInfo {
                 operation_id: "workspace_archive",
+            };
+            client.pre(&mut request, &info).await?;
+            let result = client.exec(request, &info).await;
+            client.post(&result, &info).await?;
+            let response = result?;
+            match response.status().as_u16() {
+                200u16 => ResponseValue::from_response(response).await,
+                400u16..=499u16 => Err(Error::ErrorResponse(
+                    ResponseValue::from_response(response).await?,
+                )),
+                500u16..=599u16 => Err(Error::ErrorResponse(
+                    ResponseValue::from_response(response).await?,
+                )),
+                _ => Err(Error::UnexpectedResponse(response)),
+            }
+        }
+    }
+    ///Builder for [`Client::canvas_get`]
+    ///
+    ///[`Client::canvas_get`]: super::Client::canvas_get
+    #[derive(Debug, Clone)]
+    pub struct CanvasGet<'a> {
+        client: &'a super::Client,
+        id: Result<agentdeck_core::WorkspaceId, String>,
+    }
+    impl<'a> CanvasGet<'a> {
+        pub fn new(client: &'a super::Client) -> Self {
+            Self {
+                client: client,
+                id: Err("id was not initialized".to_string()),
+            }
+        }
+        pub fn id<V>(mut self, value: V) -> Self
+        where
+            V: std::convert::TryInto<agentdeck_core::WorkspaceId>,
+        {
+            self.id = value.try_into().map_err(|_| {
+                "conversion to `agentdeck_core :: WorkspaceId` for id failed".to_string()
+            });
+            self
+        }
+        ///Sends a `GET` request to `/v1/workspaces/{id}/canvas`
+        pub async fn send(self) -> Result<ResponseValue<types::Canvas>, Error<types::Error>> {
+            let Self { client, id } = self;
+            let id = id.map_err(Error::InvalidRequest)?;
+            let url = format!(
+                "{}/v1/workspaces/{}/canvas",
+                client.baseurl,
+                encode_path(&id.to_string()),
+            );
+            let mut header_map = ::reqwest::header::HeaderMap::with_capacity(1usize);
+            header_map.append(
+                ::reqwest::header::HeaderName::from_static("api-version"),
+                ::reqwest::header::HeaderValue::from_static(super::Client::api_version()),
+            );
+            #[allow(unused_mut)]
+            let mut request = client
+                .client
+                .get(url)
+                .header(
+                    ::reqwest::header::ACCEPT,
+                    ::reqwest::header::HeaderValue::from_static("application/json"),
+                )
+                .headers(header_map)
+                .build()?;
+            let info = OperationInfo {
+                operation_id: "canvas_get",
+            };
+            client.pre(&mut request, &info).await?;
+            let result = client.exec(request, &info).await;
+            client.post(&result, &info).await?;
+            let response = result?;
+            match response.status().as_u16() {
+                200u16 => ResponseValue::from_response(response).await,
+                400u16..=499u16 => Err(Error::ErrorResponse(
+                    ResponseValue::from_response(response).await?,
+                )),
+                500u16..=599u16 => Err(Error::ErrorResponse(
+                    ResponseValue::from_response(response).await?,
+                )),
+                _ => Err(Error::UnexpectedResponse(response)),
+            }
+        }
+    }
+    ///Builder for [`Client::canvas_update`]
+    ///
+    ///[`Client::canvas_update`]: super::Client::canvas_update
+    #[derive(Debug, Clone)]
+    pub struct CanvasUpdate<'a> {
+        client: &'a super::Client,
+        id: Result<agentdeck_core::WorkspaceId, String>,
+        body: Result<types::builder::Canvas, String>,
+    }
+    impl<'a> CanvasUpdate<'a> {
+        pub fn new(client: &'a super::Client) -> Self {
+            Self {
+                client: client,
+                id: Err("id was not initialized".to_string()),
+                body: Ok(::std::default::Default::default()),
+            }
+        }
+        pub fn id<V>(mut self, value: V) -> Self
+        where
+            V: std::convert::TryInto<agentdeck_core::WorkspaceId>,
+        {
+            self.id = value.try_into().map_err(|_| {
+                "conversion to `agentdeck_core :: WorkspaceId` for id failed".to_string()
+            });
+            self
+        }
+        pub fn body<V>(mut self, value: V) -> Self
+        where
+            V: std::convert::TryInto<types::Canvas>,
+            <V as std::convert::TryInto<types::Canvas>>::Error: std::fmt::Display,
+        {
+            self.body = value
+                .try_into()
+                .map(From::from)
+                .map_err(|s| format!("conversion to `Canvas` for body failed: {}", s));
+            self
+        }
+        pub fn body_map<F>(mut self, f: F) -> Self
+        where
+            F: std::ops::FnOnce(types::builder::Canvas) -> types::builder::Canvas,
+        {
+            self.body = self.body.map(f);
+            self
+        }
+        ///Sends a `PATCH` request to `/v1/workspaces/{id}/canvas`
+        pub async fn send(self) -> Result<ResponseValue<types::Canvas>, Error<types::Error>> {
+            let Self { client, id, body } = self;
+            let id = id.map_err(Error::InvalidRequest)?;
+            let body = body
+                .and_then(|v| types::Canvas::try_from(v).map_err(|e| e.to_string()))
+                .map_err(Error::InvalidRequest)?;
+            let url = format!(
+                "{}/v1/workspaces/{}/canvas",
+                client.baseurl,
+                encode_path(&id.to_string()),
+            );
+            let mut header_map = ::reqwest::header::HeaderMap::with_capacity(1usize);
+            header_map.append(
+                ::reqwest::header::HeaderName::from_static("api-version"),
+                ::reqwest::header::HeaderValue::from_static(super::Client::api_version()),
+            );
+            #[allow(unused_mut)]
+            let mut request = client
+                .client
+                .patch(url)
+                .header(
+                    ::reqwest::header::ACCEPT,
+                    ::reqwest::header::HeaderValue::from_static("application/json"),
+                )
+                .json(&body)
+                .headers(header_map)
+                .build()?;
+            let info = OperationInfo {
+                operation_id: "canvas_update",
             };
             client.pre(&mut request, &info).await?;
             let result = client.exec(request, &info).await;

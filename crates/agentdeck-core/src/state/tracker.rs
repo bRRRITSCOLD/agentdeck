@@ -48,6 +48,12 @@ impl StateTracker {
         self.published
     }
 
+    /// What the agent last wrote on the screen `rows`, under the rules running now and in the
+    /// published state ([`RuleSet::last_line`]).
+    pub fn last_line(&self, rows: &[String]) -> Option<String> {
+        self.rules.last_line(self.published, rows)
+    }
+
     /// Reads one observation taken at `now`. Returns the state when it publishes a new one.
     pub fn observe(&mut self, observation: &Observation, now: Duration) -> Option<AgentState> {
         if self.published == AgentState::Exited {

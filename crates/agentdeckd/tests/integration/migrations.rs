@@ -84,6 +84,7 @@ mod fresh_start {
         assert_eq!(
             tables(&daemon.data_dir().join("agentdeck.db")),
             [
+                "canvas_nodes",
                 "channel_members",
                 "channels",
                 "links",

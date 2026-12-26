@@ -534,14 +534,19 @@ pub(crate) mod fixtures {
     /// An idle `/bin/sh` pane in `tab`, with no title yet.
     pub fn shell_pane(n: u32, tab: TabId) -> Pane {
         Pane {
+            active_at: None,
             agent: None,
             argv: vec!["/bin/sh".into()],
+            branch: None,
             created_at: "2026-11-12T00:00:00Z".into(),
             cwd: "/w".into(),
             exit_code: None,
             folder: "/w".into(),
             hosted_agent: None,
             last_hosted: None,
+            last_line: None,
+            repository: None,
+            state_at: None,
             id: id(n),
             kind: PaneKind::Shell,
             name: None,
