@@ -819,8 +819,8 @@ CREATE TABLE canvas_nodes (          -- where the user, or the GUI for them, put
 
 - Each card has a port on its left and right edge. Dragging from one draws a dashed edge; dropping it on a hub joins as a member, or as a listener with Alt held, which the hub's tooltip says ("Join #review as member"). Dropping it on empty canvas opens **New channel** there, that agent its first member. Escape, or a drop on a card, cancels.
 - **+ Channel** opens the same form with nobody in it: a Name, "Agents post with agentdeck send <name>" and, when dragged from an agent, Member or Listener. A refused name shows under the field.
-- A hub's `…` menu holds **Rename channel** and **Delete channel**, which asks first, since its history goes.
-- A **paused** hub says so, with how many posts it holds and a **Resume** button. The pause's notification (§14) opens the Canvas with that hub selected, so the channel panel shows what led to it.
+- A hub's menu, from a right-click or the channel panel's `…`, holds **Rename channel** and **Delete channel**, which asks first, since its history goes.
+- A **paused** hub has a `warning` ring and, hung below it so its size and edges stay as they were, "Paused · 3 held" and a **Resume** button. The pause's notification (§14) opens the Canvas with that hub selected, so the channel panel shows what led to it.
 - **+ Agent** opens the New agent dialog (§11). The agent gets a tab as ever, and the Canvas stays up with its card selected.
 
 ### Selecting and focusing
@@ -828,10 +828,10 @@ CREATE TABLE canvas_nodes (          -- where the user, or the GUI for them, put
 - A click selects a card or a hub; Shift-click adds or removes a card. A hub is only ever selected alone. With several cards selected, or nothing, there is no panel.
 - With one card selected, the **detail panel** (340px, right) shows its state, name, CLI, folder and branch; its channels, each with its role, member count and **Leave**, and a `+` that lists the others to join, the way in without a drag; and **Send to <name>**, which submits its text with `when: "idle"` (§4) and says "Typed in when <name> is idle".
 - With a hub selected, the same panel is the **channel panel**, the way to read a channel and post to it:
-  - **Header:** `#` and its name, how many members it has, the hub's `…` menu, and close.
+  - **Header:** `#` and its name, how many members it has, a `…` with the hub's menu, and close.
   - **Paused:** "Paused after 20 agent posts in a row", how many posts are held, and **Resume**. Left out while it isn't paused.
   - **Members:** each agent's state, name and role, with **Remove**; a click on its name selects its card instead. A `+` lists the Workspace's agents that aren't in the channel, to join one as a member. With none in it: "No agents in it yet."
-  - **Posts:** the newest 50 (§14), oldest first and opened at the end, each with its author, its time and its whole text. Scrolling to the top reads the 50 before. While the channel is paused its newest `held` posts are marked **held**. A new post keeps the list at the end only if it was there. With none: "No posts yet."
+  - **Posts:** the newest 50 (§14), oldest first and opened at the end, each with its author (**You** for the user), its time and its whole text. Scrolling to the top reads the 50 before. While the channel is paused its newest `held` posts are marked **held**. A new post keeps the list at the end only if it was there. With none: "No posts yet."
   - **Post to #<name>:** posts as the user, and says "Each agent gets it once it is idle", or "Posting resumes #<name>" while it is paused. A refused post stays in the box.
   - It reads the channel and its posts when it opens and on each `changed channel` with that id. A double-click on the hub, or Enter, puts the keyboard in the box.
 - In both boxes Enter sends and Shift-Enter starts a new line.
