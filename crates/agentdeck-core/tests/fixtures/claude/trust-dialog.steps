@@ -6,3 +6,5 @@ wait confirm 30
 sleep 2
 mark trust-dialog
 end
+# lowercase-trust-dialog.bytes is the same from Claude Code 2.1.358, which writes its dialogs'
+# key hints in lower case.

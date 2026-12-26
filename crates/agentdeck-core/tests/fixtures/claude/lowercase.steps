@@ -1,0 +1,19 @@
+# Writes lowercase-idle, lowercase-permission-prompt and lowercase-declined.bytes: Claude Code
+# 2.1.358, which writes its dialogs' key hints in lower case. In a throwaway folder that
+# inherits trust (spec §7, "Recording fixtures"):
+#   script/record-pty.py --out DIR --steps lowercase.steps -- \
+#     claude --setting-sources project,local --strict-mcp-config --model haiku \
+#       --permission-mode manual --session-id <uuid>
+wait Claude Code 30
+sleep 4
+mark lowercase-idle
+send Use the Bash tool to run `touch a.txt`, then reply with only the word ok.
+sleep 1
+send \r
+wait proceed 90
+sleep 1
+mark lowercase-permission-prompt
+send \x1b
+sleep 3
+mark lowercase-declined
+end
