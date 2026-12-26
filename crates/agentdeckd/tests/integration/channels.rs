@@ -1,14 +1,18 @@
 //! Channels, their members and messages, and the names agents go by (spec §14), with the stub
-//! agents. Nothing is typed into a pane here: these are the rows and the events.
+//! agents: the rows, the events, and what is typed into each member's pane.
+
+use std::time::Duration;
 
 use agentdeck_client::types::{
-    Channel, ChannelPatch, MemberRole, Message, NewChannel, NewMember, NewMessage, Pane, PanePatch,
+    Channel, ChannelPatch, InputWhen, MemberRole, Message, NewChannel, NewMember, NewMessage, Pane,
+    PaneInput, PanePatch, PaneRespawn, PaneRun, PostedMessage,
 };
 use agentdeck_client::{Client, Error, ResponseValue};
-use agentdeck_core::ws::{Entity, ServerMessage};
-use agentdeck_core::{Agent, ChannelId, ChannelRole, PaneId, WorkspaceId};
+use agentdeck_core::ws::{ClientMessage, Entity, ServerMessage};
+use agentdeck_core::{Agent, AgentState, ChannelId, ChannelRole, PaneId, WorkspaceId};
 
-use crate::support::terminal::{Place, eventually, printed, sh};
+use crate::support::agents::{print, typed};
+use crate::support::terminal::{Place, eventually, holds_for, in_state, printed, sh};
 use crate::support::ws::{Frame, Ws};
 use crate::support::{TestDaemon, error_response};
 
@@ -81,6 +85,17 @@ async fn post(
     pane: Option<PaneId>,
     text: &str,
 ) -> Result<Message, Refused> {
+    let posted = posted(client, id, pane, text).await;
+    posted.map(|posted| posted.message)
+}
+
+/// As [`post`], with whether the channel holds it.
+async fn posted(
+    client: &Client,
+    id: ChannelId,
+    pane: Option<PaneId>,
+    text: &str,
+) -> Result<PostedMessage, Refused> {
     let posted = client
         .channel_post()
         .id(id)
@@ -90,7 +105,7 @@ async fn post(
         })
         .send()
         .await;
-    answer(posted).map(|posted| posted.message)
+    answer(posted)
 }
 
 async fn history(client: &Client, id: ChannelId) -> Vec<(String, String)> {
@@ -658,6 +673,393 @@ mod messages {
         assert_eq!(
             history(&daemon.client, channel.id).await,
             [("claude".into(), "done".into())]
+        );
+    }
+}
+
+/// An idle stub agent.
+async fn idle(daemon: &TestDaemon, place: &Place, agent: Agent) -> PaneId {
+    let pane = place.launch(&daemon.client, agent).await.id;
+    ready(daemon, pane, agent).await;
+    pane
+}
+
+/// Waits until stub `agent`, started in `pane`, is idle. A fresh stub codex only sets its title,
+/// so this has it say so.
+async fn ready(daemon: &TestDaemon, pane: PaneId, agent: Agent) {
+    if agent == Agent::Codex {
+        printed(&daemon.client, pane, "codex\x07").await;
+        print(daemon, pane, "\x1b]7501;state=idle:app=codex\x07");
+    }
+    in_state(&daemon.client, pane, AgentState::Idle).await;
+}
+
+/// Waits until the agents in `pane` have been sent exactly `prompts`.
+async fn sent(daemon: &TestDaemon, pane: PaneId, prompts: &str) {
+    let mut last = String::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while tokio::time::Instant::now() < deadline {
+        last = typed(daemon, pane);
+        if last == prompts {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(last, prompts);
+}
+
+/// Checks that `pane` is sent nothing more for 1.5 s, past everything a delivery to a ready
+/// agent waits for.
+async fn nothing_sent(daemon: &TestDaemon, pane: PaneId) {
+    let before = typed(daemon, pane);
+    holds_for(
+        "nothing more is sent",
+        Duration::from_millis(1500),
+        || async { typed(daemon, pane) == before },
+    )
+    .await;
+}
+
+/// Types `text` into `pane` as is, as `POST /v1/panes/{id}/input` does.
+async fn input(client: &Client, pane: PaneId, text: &str, submit: bool) {
+    let body = PaneInput {
+        text: text.into(),
+        when: InputWhen::Now,
+        submit,
+    };
+    let sent = client.pane_input().id(pane).body(body).send().await;
+    sent.expect("type into the pane");
+}
+
+mod delivery {
+    use super::*;
+
+    #[tokio::test]
+    async fn should_type_a_post_into_every_other_members_pane() {
+        let daemon = TestDaemon::start().await;
+        let client = &daemon.client;
+        let place = Place::new(&daemon).await;
+        let poster = idle(&daemon, &place, Agent::Claude).await;
+        let member = idle(&daemon, &place, Agent::Codex).await;
+        let listener = idle(&daemon, &place, Agent::Claude).await;
+        let outsider = idle(&daemon, &place, Agent::Codex).await;
+        let members = [
+            (poster, ChannelRole::Member),
+            (member, ChannelRole::Member),
+            (listener, ChannelRole::Listener),
+        ];
+        let channel = make(client, place.workspace.id, "impl", &members).await;
+
+        let ready = post(client, channel.id, Some(poster), "Ready for review").await;
+
+        ready.expect("post");
+        let line = "#impl (claude): Ready for review\n";
+        sent(&daemon, member, line).await;
+        sent(&daemon, listener, line).await;
+        assert_eq!(typed(&daemon, poster), "", "its own post");
+        post(client, channel.id, None, "Thanks")
+            .await
+            .expect("post");
+        sent(&daemon, poster, "#impl (user): Thanks\n").await;
+        assert_eq!(typed(&daemon, outsider), "");
+    }
+
+    #[tokio::test]
+    async fn should_wait_for_a_clients_unsent_text_then_send_what_waited_as_one_message() {
+        let daemon = TestDaemon::start().await;
+        let client = &daemon.client;
+        let place = Place::new(&daemon).await;
+        let pane = idle(&daemon, &place, Agent::Claude).await;
+        let member = [(pane, ChannelRole::Member)];
+        let plan = make(client, place.workspace.id, "plan", &member).await;
+        let review = make(client, place.workspace.id, "review", &member).await;
+        let mut ws = Ws::connect(&daemon).await;
+        ws.attach(pane, 1).await;
+        ws.type_bytes(1, b"half a prompt").await;
+        // Answered after the text was typed: both come over the same socket.
+        ws.send(ClientMessage::Detach { channel: 9 }).await;
+        ws.until(|frame| {
+            matches!(frame, Frame::Message(ServerMessage::Error { .. })).then_some(())
+        })
+        .await;
+
+        post(client, plan.id, None, "one").await.expect("post");
+        post(client, review.id, None, "two\nlines")
+            .await
+            .expect("post");
+        post(client, plan.id, None, "three").await.expect("post");
+        nothing_sent(&daemon, pane).await;
+        assert_eq!(typed(&daemon, pane), "");
+
+        ws.type_bytes(1, b"\r").await;
+
+        sent(
+            &daemon,
+            pane,
+            "half a prompt\n#plan (user): one\n#review (user): two\nlines\n#plan (user): three\n",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn should_wait_while_the_agent_is_blocked_or_works() {
+        let daemon = TestDaemon::start().await;
+        let client = &daemon.client;
+        let place = Place::new(&daemon).await;
+        let pane = idle(&daemon, &place, Agent::Claude).await;
+        let member = [(pane, ChannelRole::Member)];
+        let channel = make(client, place.workspace.id, "impl", &member).await;
+
+        for (status, state) in [
+            ("blocked", AgentState::Blocked),
+            ("working", AgentState::Working),
+        ] {
+            print(
+                &daemon,
+                pane,
+                &format!("\x1b]7501;state={status}:app=claude\x07"),
+            );
+            in_state(client, pane, state).await;
+            post(client, channel.id, None, status).await.expect("post");
+            nothing_sent(&daemon, pane).await;
+        }
+        assert_eq!(typed(&daemon, pane), "");
+
+        print(&daemon, pane, "\x1b]7501;state=idle:app=claude\x07");
+
+        sent(
+            &daemon,
+            pane,
+            "#impl (user): blocked\n#impl (user): working\n",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn should_send_what_waited_after_a_daemon_restart_and_nothing_twice() {
+        let daemon = TestDaemon::start().await;
+        let place = Place::new(&daemon).await;
+        let pane = idle(&daemon, &place, Agent::Claude).await;
+        let member = [(pane, ChannelRole::Member)];
+        let channel = make(&daemon.client, place.workspace.id, "impl", &member).await;
+        let first = post(&daemon.client, channel.id, None, "before").await;
+        first.expect("post");
+        sent(&daemon, pane, "#impl (user): before\n").await;
+        input(&daemon.client, pane, "half a prompt", false).await;
+        let held = post(&daemon.client, channel.id, None, "meanwhile").await;
+        held.expect("post");
+        let (_, dirs) = daemon.terminate();
+
+        let daemon = TestDaemon::start_in(dirs).await;
+
+        sent(
+            &daemon,
+            pane,
+            "#impl (user): before\n#impl (user): meanwhile\n",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn should_keep_posts_for_an_exited_agent_until_it_is_restarted() {
+        let daemon = TestDaemon::start().await;
+        let client = &daemon.client;
+        let place = Place::new(&daemon).await;
+        let pane = idle(&daemon, &place, Agent::Claude).await;
+        let member = [(pane, ChannelRole::Member)];
+        let channel = make(client, place.workspace.id, "impl", &member).await;
+        let stopped = client.pane_stop().id(pane).send().await;
+        stopped.expect("stop");
+        in_state(client, pane, AgentState::Exited).await;
+        post(client, channel.id, None, "meanwhile")
+            .await
+            .expect("post");
+
+        let run = PaneRun::Agent;
+        let again = client.pane_respawn().id(pane).body(PaneRespawn { run });
+        again.send().await.expect("restart the agent");
+
+        sent(&daemon, pane, "#impl (user): meanwhile\n").await;
+    }
+
+    #[tokio::test]
+    async fn should_type_nothing_into_a_shell_and_skip_it_for_the_next_agent() {
+        let daemon = TestDaemon::start().await;
+        let client = &daemon.client;
+        let place = Place::new(&daemon).await;
+        let pane = place.spawn(client, &["sh"]).await.id;
+        let hosts = |agent: Option<Agent>| async move {
+            eventually(&format!("the shell to host {agent:?}"), || async {
+                let read = client.pane_get().id(pane).send().await;
+                let hosted = read.expect("read the pane").into_inner().hosted_agent;
+                (hosted == agent).then_some(())
+            })
+            .await;
+        };
+        printed(client, pane, "$ ").await;
+        input(client, pane, "claude\r", false).await;
+        hosts(Some(Agent::Claude)).await;
+        let member = [(pane, ChannelRole::Member)];
+        let channel = make(client, place.workspace.id, "impl", &member).await;
+        post(client, channel.id, None, "for claude")
+            .await
+            .expect("post");
+        sent(&daemon, pane, "#impl (user): for claude\n").await;
+
+        input(client, pane, "/exit", true).await;
+        hosts(None).await;
+        post(client, channel.id, None, "for nobody")
+            .await
+            .expect("post");
+        nothing_sent(&daemon, pane).await;
+        let screen = printed(client, pane, "$ ").await;
+        assert!(!screen.contains("for nobody"), "{screen}");
+        input(client, pane, "codex\r", false).await;
+        hosts(Some(Agent::Codex)).await;
+        ready(&daemon, pane, Agent::Codex).await;
+        post(client, channel.id, None, "for codex")
+            .await
+            .expect("post");
+
+        sent(
+            &daemon,
+            pane,
+            "#impl (user): for claude\n#impl (user): for codex\n",
+        )
+        .await;
+    }
+}
+
+mod pause {
+    use super::*;
+
+    /// A channel `impl` with two agents that posted to it by turns, `posts` times in all, each
+    /// post `post <n>`; and the two.
+    async fn answering(daemon: &TestDaemon, place: &Place, posts: u32) -> (ChannelId, [PaneId; 2]) {
+        let client = &daemon.client;
+        let agents = [
+            idle(daemon, place, Agent::Claude).await,
+            idle(daemon, place, Agent::Codex).await,
+        ];
+        let members = agents.map(|pane| (pane, ChannelRole::Member));
+        let channel = make(client, place.workspace.id, "impl", &members).await.id;
+        for n in 1..=posts {
+            let by = agents[(n as usize + 1) % 2];
+            let posted = posted(client, channel, Some(by), &format!("post {n}")).await;
+            assert_eq!(posted.expect("post").held, n > 20, "post {n}");
+        }
+        (channel, agents)
+    }
+
+    /// Every post `pane` was sent, less who posted it.
+    fn received(daemon: &TestDaemon, pane: PaneId) -> Vec<String> {
+        (typed(daemon, pane).lines())
+            .filter_map(|line| Some(line.split_once("): ")?.1.to_owned()))
+            .collect()
+    }
+
+    /// Waits until `pane` has been sent `posts`, in that order and once each.
+    async fn has_received(daemon: &TestDaemon, pane: PaneId, posts: &[String]) {
+        eventually(&format!("{posts:?} to arrive"), || async {
+            (received(daemon, pane) == posts).then_some(())
+        })
+        .await;
+    }
+
+    fn named(numbers: impl Iterator<Item = u32>) -> Vec<String> {
+        numbers.map(|n| format!("post {n}")).collect()
+    }
+
+    #[tokio::test]
+    async fn should_pause_after_twenty_agent_posts_and_hold_the_rest_until_resumed() {
+        let daemon = TestDaemon::start().await;
+        let client = &daemon.client;
+        let place = Place::new(&daemon).await;
+
+        let (channel, [claude, codex]) = answering(&daemon, &place, 22).await;
+
+        let paused = get(client, channel).await;
+        assert_eq!(
+            (paused.agent_posts, paused.paused, paused.held),
+            (22, true, 2)
+        );
+        has_received(&daemon, claude, &named((2..=20).step_by(2))).await;
+        has_received(&daemon, codex, &named((1..=20).step_by(2))).await;
+        nothing_sent(&daemon, codex).await;
+
+        let mut ws = Ws::connect(&daemon).await;
+        let resumed = answer(client.channel_resume().id(channel).send().await).expect("resume");
+
+        assert_eq!(
+            (resumed.agent_posts, resumed.paused, resumed.held),
+            (0, false, 0)
+        );
+        channel_changed(&mut ws, channel).await;
+        has_received(&daemon, claude, &named((2..=22).step_by(2))).await;
+        has_received(&daemon, codex, &named((1..=22).step_by(2))).await;
+    }
+
+    #[tokio::test]
+    async fn should_start_the_count_again_at_a_post_from_the_user() {
+        let daemon = TestDaemon::start().await;
+        let client = &daemon.client;
+        let place = Place::new(&daemon).await;
+        let (channel, [claude, _]) = answering(&daemon, &place, 19).await;
+
+        post(client, channel, None, "go on").await.expect("post");
+        let next = posted(client, channel, Some(claude), "going").await;
+
+        assert!(!next.expect("post").held);
+        let now = get(client, channel).await;
+        assert_eq!((now.agent_posts, now.paused), (1, false));
+    }
+
+    #[tokio::test]
+    async fn should_resume_at_a_post_from_the_user_after_the_held_ones() {
+        let daemon = TestDaemon::start().await;
+        let client = &daemon.client;
+        let place = Place::new(&daemon).await;
+        let (channel, [claude, _]) = answering(&daemon, &place, 22).await;
+
+        let go = posted(client, channel, None, "go on").await.expect("post");
+
+        assert!(!go.held);
+        assert!(!get(client, channel).await.paused);
+        let mut all = named((2..=22).step_by(2));
+        all.push("go on".into());
+        has_received(&daemon, claude, &all).await;
+    }
+
+    #[tokio::test]
+    async fn should_change_nothing_when_a_channel_that_is_not_paused_is_resumed_200() {
+        let daemon = TestDaemon::start().await;
+        let client = &daemon.client;
+        let place = Place::new(&daemon).await;
+        let (channel, _) = answering(&daemon, &place, 3).await;
+
+        let resumed = answer(client.channel_resume().id(channel).send().await).expect("resume");
+
+        assert_eq!((resumed.agent_posts, resumed.paused), (3, false));
+    }
+
+    #[tokio::test]
+    async fn should_not_resume_in_an_archived_workspace_409() {
+        let daemon = TestDaemon::start().await;
+        let client = &daemon.client;
+        let place = Place::new(&daemon).await;
+        let channel = make(client, place.workspace.id, "impl", &[]).await;
+        let archived = client
+            .workspace_archive()
+            .id(place.workspace.id)
+            .send()
+            .await;
+        archived.expect("archive");
+
+        let refused = answer(client.channel_resume().id(channel.id).send().await);
+
+        assert_eq!(
+            refused.map(|channel| channel.name),
+            Err((409, Some("archived".to_owned())))
         );
     }
 }

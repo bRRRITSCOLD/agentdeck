@@ -683,6 +683,8 @@ impl Shell {
                     (view.read(cx).shown().iter()).any(|shown| shown.read(cx).id() == pane)
                 })
             }
+            // Nothing in a workspace shows a channel's pause yet (#483).
+            notifications::Target::Workspace(_) => false,
             notifications::Target::Pr(_) | notifications::Target::PullRequests => {
                 self.selection == Some(Selection::PullRequests)
             }
@@ -726,6 +728,9 @@ impl Shell {
                 if let Some(view) = self.show_workspace(workspace, window, cx) {
                     view.update(cx, |view, cx| view.reveal_pane(pane, window, cx));
                 }
+            }
+            notifications::Target::Workspace(workspace) => {
+                self.show_workspace(workspace, window, cx);
             }
             notifications::Target::Pr(pr) => {
                 self.show_pull_requests(cx);
@@ -2779,6 +2784,41 @@ mod tests {
                 open.click(&tag);
 
                 assert_eq!(open.showing(), Some((id(1), Some(id(3)))));
+            }
+        }
+
+        mod channels {
+            use super::*;
+            use agentdeck_core::ws::Entity;
+
+            use crate::overview::fixtures::channel;
+
+            /// `api`'s channel `impl`, paused or not.
+            fn with_channel(api: &FakeApi, paused: bool) {
+                let mut snapshot = api.snapshot_now();
+                snapshot.channels = vec![channel(5, id(2), "impl", paused)];
+                api.set(snapshot);
+            }
+
+            #[gpui::test]
+            fn should_notify_when_one_pauses_and_open_its_workspace_on_a_click(
+                cx: &mut TestAppContext,
+            ) {
+                let api = daemon();
+                with_channel(&api, false);
+                let mut open = Open::new(api.clone(), cx);
+
+                with_channel(&api, true);
+                open.send(ServerMessage::Changed {
+                    entity: Entity::Channel,
+                    id: id::<agentdeck_core::ChannelId>(5).to_string(),
+                });
+
+                let shown = open.shown();
+                assert_eq!(shown.len(), 1, "{shown:?}");
+                assert_eq!(shown[0].title, "#impl is paused");
+                open.click(&shown[0].tag);
+                assert_eq!(open.showing(), Some((id(2), Some(id(2)))));
             }
         }
 

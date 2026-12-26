@@ -42,6 +42,18 @@ impl ErrorBody for types::Error {
     }
 }
 
+/// What `read` answered, or nothing from a daemon older than its route: it has none to give, and
+/// the GUI reads the rest of its window as before while its banner offers the restart.
+pub(crate) fn none_if_older<T: Default, E: ErrorBody>(
+    read: Result<crate::ResponseValue<T>, crate::Error<E>>,
+) -> Result<T, ApiError> {
+    match read.map_err(ApiError::from) {
+        Ok(answer) => Ok(answer.into_inner()),
+        Err(err) if err.code.is_none() && err.message == OLDER_DAEMON => Ok(T::default()),
+        Err(err) => Err(err),
+    }
+}
+
 impl<E: ErrorBody> From<crate::Error<E>> for ApiError {
     fn from(err: crate::Error<E>) -> ApiError {
         match err {

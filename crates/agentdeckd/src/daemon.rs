@@ -20,7 +20,7 @@ use crate::paths::Paths;
 use crate::prsync::{self, PrSync};
 use crate::suggestions::Suggestions;
 use crate::terminal::Terminals;
-use crate::{agents, auth, logging};
+use crate::{agents, auth, delivery, logging};
 
 /// Starts the daemon and serves until SIGINT or SIGTERM.
 pub fn run() -> anyhow::Result<()> {
@@ -98,6 +98,7 @@ async fn serve(paths: &Paths, instance: &Instance) -> anyhow::Result<()> {
         terminals: terminals.clone(),
         events: events.clone(),
     };
+    delivery::start(db.clone(), terminals.clone(), &events);
     agents::resume::resume_panes(&restarter)
         .await
         .map_err(|err| anyhow::anyhow!("resuming panes: {err}"))?;

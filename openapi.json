@@ -67,9 +67,21 @@
       "Channel": {
         "description": "A named place in a Workspace where its agents and the user post (spec §14).",
         "properties": {
+          "agent_posts": {
+            "description": "How many agent posts it had in a row since the user last posted or resumed it.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
           "created_at": {
             "description": "When it was made.",
             "type": "string"
+          },
+          "held": {
+            "description": "How many posts it holds.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
           },
           "id": {
             "allOf": [
@@ -95,6 +107,10 @@
             "description": "Its name, without a `#`, unique in its Workspace.",
             "type": "string"
           },
+          "paused": {
+            "description": "Whether it paused itself after 20 of them (spec §14): it holds the agents' posts until the user resumes it or posts.",
+            "type": "boolean"
+          },
           "workspace_id": {
             "allOf": [
               {
@@ -105,10 +121,13 @@
           }
         },
         "required": [
+          "agent_posts",
           "created_at",
+          "held",
           "id",
           "members",
           "name",
+          "paused",
           "workspace_id"
         ],
         "type": "object"
@@ -1048,6 +1067,10 @@
       "PostedMessage": {
         "description": "What `POST /v1/channels/{id}/messages` answers.",
         "properties": {
+          "held": {
+            "description": "Whether the channel was already paused, so no member gets it until the user resumes it.",
+            "type": "boolean"
+          },
           "message": {
             "allOf": [
               {
@@ -1058,6 +1081,7 @@
           }
         },
         "required": [
+          "held",
           "message"
         ],
         "type": "object"
@@ -2153,7 +2177,7 @@
         "summary": "A channel's newest messages, oldest first: `limit` of them (50 when absent, 200 at most),"
       },
       "post": {
-        "description": "before this answers. Refusals: 400 `invalid_message` (blank, or over 16 KiB) and `unknown_pane`; 409 `not_member`, `listen_only`, `no_agent` (a shell that hosts no agent now) and `archived` (the channel's Workspace is).",
+        "description": "before this answers, then typed into each other member's pane once its agent is idle or done. The 20th agent post in a row pauses the channel, which holds the agents' posts after it; the user's resumes it. Refusals: 400 `invalid_message` (blank, or over 16 KiB) and `unknown_pane`; 409 `not_member`, `listen_only`, `no_agent` (a shell that hosts no agent now) and `archived` (the channel's Workspace is).",
         "operationId": "channel_post",
         "parameters": [
           {
@@ -2195,6 +2219,42 @@
           }
         },
         "summary": "Posts to a channel, as the agent in `pane`, or as the user without one. The post is stored"
+      }
+    },
+    "/v1/channels/{id}/resume": {
+      "post": {
+        "description": "starts again. Changes nothing when it isn't paused. 409 `archived` when its Workspace is.",
+        "operationId": "channel_resume",
+        "parameters": [
+          {
+            "description": "The entity's id.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ChannelId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Channel"
+                }
+              }
+            },
+            "description": "successful operation"
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Resumes a paused channel: the posts it holds go to its members, and its count of agent posts"
       }
     },
     "/v1/github/auth": {

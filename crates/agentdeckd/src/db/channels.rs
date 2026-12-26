@@ -5,12 +5,28 @@ use agentdeck_core::{ChannelId, ChannelRole, PaneId, TabId, WorkspaceId};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::{DbError, exists, new_id, now, opt_text, panes, text, workspaces};
-use crate::model::{Channel, ChannelMember, Message, NewMember};
+use crate::model::{Channel, ChannelMember, Message, NewMember, PostedMessage};
 
 /// A channel's columns, but for its members, which [`with_members`] reads.
 const COLUMNS: &str = "c.id, c.workspace_id, c.name, c.created_at,
      (SELECT m.created_at FROM messages m WHERE m.channel_id = c.id
-      ORDER BY m.id DESC LIMIT 1) AS last_post_at";
+      ORDER BY m.id DESC LIMIT 1) AS last_post_at,
+     c.agent_posts, c.paused_after IS NOT NULL AS paused,
+     (SELECT COUNT(*) FROM messages m WHERE m.channel_id = c.id AND m.id > c.paused_after) AS held";
+
+/// What waits for each member: the messages after its place, less its own, and less those a
+/// paused channel holds. `cm`, `c` and `m` are the member, its channel and the message.
+const WAITING: &str = "channel_members cm JOIN channels c ON c.id = cm.channel_id
+     JOIN messages m ON m.channel_id = cm.channel_id AND m.id > cm.delivered
+       AND m.pane_id IS NOT cm.pane_id AND (c.paused_after IS NULL OR m.id <= c.paused_after)";
+
+/// How many agent posts in a row pause a channel.
+const PAUSE_AFTER: u32 = 20;
+
+/// The most one message typed into a pane holds: this many posts, and this many bytes unless
+/// its first post alone is longer.
+const BATCH_POSTS: usize = 20;
+const BATCH_BYTES: usize = 32 * 1024;
 
 fn from_row(row: &Row<'_>) -> rusqlite::Result<Channel> {
     Ok(Channel {
@@ -18,6 +34,9 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<Channel> {
         workspace_id: text(row, "workspace_id")?,
         name: row.get("name")?,
         members: Vec::new(),
+        agent_posts: row.get("agent_posts")?,
+        paused: row.get("paused")?,
+        held: row.get("held")?,
         last_post_at: row.get("last_post_at")?,
         created_at: row.get("created_at")?,
     })
@@ -215,31 +234,83 @@ pub fn leave(conn: &Connection, id: ChannelId, pane: PaneId) -> Result<(), DbErr
     }
 }
 
-/// Stores a post to channel `id`, by the agent in `pane`, or by the user without one.
+/// `archived` when the Workspace `channel` is in is.
+fn check_not_archived(conn: &Connection, channel: &Channel) -> Result<(), DbError> {
+    let workspace = workspaces::get(conn, channel.workspace_id)?;
+    if workspace.archived_at.is_none() {
+        return Ok(());
+    }
+    Err(DbError::Conflict {
+        code: "archived",
+        message: format!(
+            "#{} is in an archived workspace: unarchive it first",
+            channel.name
+        ),
+    })
+}
+
+/// Stores a post to channel `id`, by the agent in `pane`, or by the user without one, and
+/// whether the channel holds it. The 20th agent post in a row pauses the channel after it;
+/// one from the user starts the count again and resumes it.
 pub fn post(
-    conn: &Connection,
+    conn: &mut Connection,
     id: ChannelId,
     pane: Option<PaneId>,
     body: &str,
-) -> Result<Message, DbError> {
-    let channel = get(conn, id)?;
-    if workspaces::get(conn, channel.workspace_id)?
-        .archived_at
-        .is_some()
-    {
-        return Err(DbError::Conflict {
-            code: "archived",
-            message: format!(
-                "#{} is in an archived workspace: unarchive it to post",
-                channel.name
-            ),
-        });
+) -> Result<PostedMessage, DbError> {
+    let tx = conn.transaction()?;
+    let channel = get(&tx, id)?;
+    check_not_archived(&tx, &channel)?;
+    let message = insert(&tx, &channel, pane, body)?;
+    if pane.is_none() {
+        restart_count(&tx, id)?;
+    } else {
+        tx.execute(
+            "UPDATE channels SET agent_posts = agent_posts + 1,
+               paused_after = COALESCE(paused_after, IIF(agent_posts + 1 >= ?2, ?3, NULL))
+             WHERE id = ?1",
+            params![id.to_string(), PAUSE_AFTER, message.id],
+        )?;
     }
+    tx.commit()?;
+    Ok(PostedMessage {
+        message,
+        held: channel.paused && pane.is_some(),
+    })
+}
+
+/// Starts channel `id`'s count of agent posts again, which resumes it if it was paused.
+fn restart_count(conn: &Connection, id: ChannelId) -> Result<(), DbError> {
+    conn.execute(
+        "UPDATE channels SET agent_posts = 0, paused_after = NULL WHERE id = ?1",
+        [id.to_string()],
+    )?;
+    Ok(())
+}
+
+/// Resumes channel `id`, releasing what it holds; and whether it was paused.
+pub fn resume(conn: &Connection, id: ChannelId) -> Result<(Channel, bool), DbError> {
+    let channel = get(conn, id)?;
+    check_not_archived(conn, &channel)?;
+    if !channel.paused {
+        return Ok((channel, false));
+    }
+    restart_count(conn, id)?;
+    Ok((get(conn, id)?, true))
+}
+
+/// Adds a post to `channel`.
+fn insert(
+    conn: &Connection,
+    channel: &Channel,
+    pane: Option<PaneId>,
+    body: &str,
+) -> Result<Message, DbError> {
     let author = match pane {
         None => USER.to_owned(),
         Some(pane) => {
             let agent = agent_in(conn, channel.workspace_id, pane)?;
-            check_can_post(&channel, pane, &agent)?;
+            check_can_post(channel, pane, &agent)?;
             agent
         }
     };
@@ -247,7 +318,7 @@ pub fn post(
         "INSERT INTO messages (channel_id, pane_id, author, text, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5)",
         params![
-            id.to_string(),
+            channel.id.to_string(),
             pane.map(|pane| pane.to_string()),
             author,
             body,
@@ -314,4 +385,203 @@ pub fn of_tab(conn: &Connection, tab: TabId) -> Result<Vec<ChannelId>, DbError> 
     )?;
     let rows = stmt.query_map([tab.to_string()], |row| text(row, "channel_id"))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Every pane something waits for, whether or not its agent is ready for it.
+pub fn waiting_panes(conn: &Connection) -> Result<Vec<PaneId>, DbError> {
+    let mut stmt = conn.prepare_cached(&format!("SELECT DISTINCT cm.pane_id FROM {WAITING}"))?;
+    let rows = stmt.query_map([], |row| text(row, "pane_id"))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Posts taken for a member, as the one message they are typed as.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Waiting {
+    /// The message: each post starting a line, `#impl (lead): …`, oldest first.
+    pub text: String,
+    /// How many posts it holds.
+    pub posts: usize,
+    /// How far the member's place moved in each channel.
+    pub moved: Vec<Moved>,
+}
+
+/// A member's place in a channel, before and after posts were taken for it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Moved {
+    channel: ChannelId,
+    from: i64,
+    to: i64,
+}
+
+/// A post that waits for a member.
+struct Post {
+    id: i64,
+    channel: ChannelId,
+    /// The member's place in that channel.
+    delivered: i64,
+    /// How it is typed.
+    line: String,
+}
+
+/// Takes what waits for `pane`, across its channels, and moves its places past it; `None` when
+/// nothing does. What doesn't fit in one message keeps waiting.
+pub fn take_waiting(conn: &mut Connection, pane: PaneId) -> Result<Option<Waiting>, DbError> {
+    let tx = conn.transaction()?;
+    let posts = {
+        let mut stmt = tx.prepare_cached(&format!(
+            "SELECT m.id, m.channel_id, cm.delivered, c.name, m.author, m.text FROM {WAITING}
+             WHERE cm.pane_id = ?1 ORDER BY m.id LIMIT ?2"
+        ))?;
+        let limit = i64::try_from(BATCH_POSTS).expect("a small number");
+        let rows = stmt.query_map(params![pane.to_string(), limit], |row| {
+            let (name, author, body): (String, String, String) =
+                (row.get("name")?, row.get("author")?, row.get("text")?);
+            Ok(Post {
+                id: row.get("id")?,
+                channel: text(row, "channel_id")?,
+                delivered: row.get("delivered")?,
+                line: format!("#{name} ({author}): {body}"),
+            })
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let Some(waiting) = batch(posts) else {
+        return Ok(None);
+    };
+    for moved in &waiting.moved {
+        set_delivered(&tx, pane, moved.channel, moved.from, moved.to)?;
+    }
+    tx.commit()?;
+    Ok(Some(waiting))
+}
+
+/// `posts`, oldest first, as one message, less those past [`BATCH_BYTES`].
+fn batch(posts: Vec<Post>) -> Option<Waiting> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut bytes = 0;
+    let mut moved: Vec<Moved> = Vec::new();
+    for post in posts {
+        bytes += post.line.len() + 1;
+        if !lines.is_empty() && bytes > BATCH_BYTES {
+            break;
+        }
+        lines.push(post.line);
+        match moved.iter_mut().find(|moved| moved.channel == post.channel) {
+            Some(moved) => moved.to = post.id,
+            None => moved.push(Moved {
+                channel: post.channel,
+                from: post.delivered,
+                to: post.id,
+            }),
+        }
+    }
+    (!lines.is_empty()).then(|| Waiting {
+        posts: lines.len(),
+        text: lines.join("\n"),
+        moved,
+    })
+}
+
+/// Moves `pane`'s place in `channel`, unless it isn't at `from` any more.
+fn set_delivered(
+    conn: &Connection,
+    pane: PaneId,
+    channel: ChannelId,
+    from: i64,
+    to: i64,
+) -> Result<(), DbError> {
+    conn.execute(
+        "UPDATE channel_members SET delivered = ?4
+         WHERE pane_id = ?1 AND channel_id = ?2 AND delivered = ?3",
+        params![pane.to_string(), channel.to_string(), from, to],
+    )?;
+    Ok(())
+}
+
+/// Puts `pane`'s places back: what [`take_waiting`] took wasn't typed.
+pub fn put_back(conn: &Connection, pane: PaneId, moved: &[Moved]) -> Result<(), DbError> {
+    for moved in moved {
+        set_delivered(conn, pane, moved.channel, moved.to, moved.from)?;
+    }
+    Ok(())
+}
+
+/// Moves `pane`'s places to the newest message: nothing posted before now is meant for the
+/// agent that starts in it.
+pub fn skip_waiting(conn: &Connection, pane: PaneId) -> Result<(), DbError> {
+    conn.execute(
+        "UPDATE channel_members SET delivered = (SELECT COALESCE(MAX(id), 0) FROM messages)
+         WHERE pane_id = ?1",
+        [pane.to_string()],
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    mod batch {
+        use super::*;
+
+        fn channel(n: u128) -> ChannelId {
+            uuid::Uuid::from_u128(n).into()
+        }
+
+        fn post(id: i64, in_channel: u128, line: &str) -> Post {
+            Post {
+                id,
+                channel: channel(in_channel),
+                delivered: 3,
+                line: line.to_owned(),
+            }
+        }
+
+        #[test]
+        fn should_be_nothing_without_posts() {
+            assert_eq!(batch(Vec::new()), None);
+        }
+
+        #[test]
+        fn should_put_each_post_on_its_line_and_move_each_channel_to_its_last() {
+            let posts = vec![
+                post(4, 1, "#impl (lead): one\ntwo"),
+                post(5, 2, "#review (user): three"),
+                post(9, 1, "#impl (codex): four"),
+            ];
+
+            let waiting = batch(posts).expect("a message");
+
+            assert_eq!(
+                waiting.text,
+                "#impl (lead): one\ntwo\n#review (user): three\n#impl (codex): four"
+            );
+            assert_eq!(waiting.posts, 3);
+            let moved = |in_channel, to| Moved {
+                channel: channel(in_channel),
+                from: 3,
+                to,
+            };
+            assert_eq!(waiting.moved, [moved(1, 9), moved(2, 5)]);
+        }
+
+        #[test]
+        fn should_leave_what_does_not_fit_for_the_next() {
+            let half = "a".repeat(BATCH_BYTES / 2 - 1);
+            let posts = vec![post(4, 1, &half), post(5, 1, &half), post(6, 1, "b")];
+
+            let waiting = batch(posts).expect("a message");
+
+            assert_eq!((waiting.posts, waiting.moved[0].to), (2, 5));
+        }
+
+        #[test]
+        fn should_take_a_first_post_however_long() {
+            let long = "a".repeat(BATCH_BYTES + 1);
+
+            let waiting = batch(vec![post(4, 1, &long), post(5, 1, "b")]).expect("a message");
+
+            assert_eq!(waiting.posts, 1);
+        }
+    }
 }

@@ -23,6 +23,7 @@ const STUB_CLAUDE: &str = r#"#!/bin/sh
 log="$(dirname "$0")/../agents/$AGENTDECK_PANE"
 mkdir -p "$log"
 pwd >> "$log/cwd"
+tty > "$log/tty"
 { for arg in "$@"; do printf '%s\0' "$arg"; done; printf '\036'; } >> "$log/argv"
 session=; chosen=; previous=
 for arg in "$@"; do
@@ -58,6 +59,7 @@ const STUB_CODEX: &str = r#"#!/bin/sh
 log="$(dirname "$0")/../agents/$AGENTDECK_PANE"
 mkdir -p "$log"
 pwd >> "$log/cwd"
+tty > "$log/tty"
 { for arg in "$@"; do printf '%s\0' "$arg"; done; printf '\036'; } >> "$log/argv"
 resuming=; session=; previous=
 for arg in "$@"; do
@@ -149,6 +151,13 @@ pub fn launch_folders(daemon: &TestDaemon, pane: PaneId) -> Vec<PathBuf> {
 /// Every prompt the pane's stub agent submitted, each ended by `\n`.
 pub fn typed(daemon: &TestDaemon, pane: PaneId) -> String {
     std::fs::read_to_string(log(daemon, pane).join("stdin")).unwrap_or_default()
+}
+
+/// Prints `bytes` in the pane as if its stub agent had, once it has started: a title or a
+/// program status puts it in another state.
+pub fn print(daemon: &TestDaemon, pane: PaneId, bytes: &str) {
+    let tty = std::fs::read_to_string(log(daemon, pane).join("tty")).expect("a started stub");
+    std::fs::write(tty.trim_end(), bytes).expect("writing to the pane's terminal");
 }
 
 /// An argv as the stub agents record it, program name left out.

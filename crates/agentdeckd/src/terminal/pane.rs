@@ -54,6 +54,7 @@ use nix::sys::signal::{Signal, kill, killpg};
 use nix::unistd::Pid;
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 
+use super::draft::Draft;
 use super::env::{daemon_dir, pane_env};
 use super::fanout::{Fanout, Outbox, Outgoing, ResizeDecision, Size, SubscriberId};
 use super::tail::{TAIL_CAPACITY, Tail};
@@ -199,6 +200,22 @@ impl When {
             When::Idle => matches!(state, AgentState::Idle | AgentState::Done),
         }
     }
+}
+
+/// How long after a channel's posts were typed the next go in, when the agent never left idle
+/// or done meanwhile (spec §14).
+pub const BETWEEN_POSTS: Duration = Duration::from_secs(5);
+
+/// Whether a channel's posts can be typed into a pane now (spec §14).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gate {
+    /// They can.
+    Ready,
+    /// Not for this long, though its agent is idle or done: a client is typing, or posts went
+    /// in a moment ago.
+    Wait(Duration),
+    /// Not until its state changes: it runs no agent, or one that isn't idle or done.
+    Later,
 }
 
 /// How long the writer waits before and after the Enter that submits a message, so the
@@ -368,6 +385,11 @@ struct Live {
     hosting: Option<Hosting>,
     /// `input` waiting for its state, in the order it came.
     queued: Vec<Queued>,
+    /// What clients typed and haven't sent.
+    draft: Draft,
+    /// When a channel's posts were last typed, on the pane's clock, until its agent is seen to
+    /// leave idle or done.
+    posted_at: Option<Duration>,
     exit_code: Option<i64>,
     fanout: Fanout,
     /// The last known folder (spec §6).
@@ -464,6 +486,8 @@ impl Pane {
                 tracker,
                 hosting,
                 queued: Vec::new(),
+                draft: Draft::default(),
+                posted_at: None,
                 exit_code: None,
                 fanout: Fanout::default(),
                 folder: launch.cwd.clone(),
@@ -684,6 +708,12 @@ impl Pane {
             pane: self.id,
             state,
         });
+        if !When::Idle.accepts(state) {
+            live.posted_at = None;
+        }
+        if state == AgentState::Working {
+            live.draft.clear();
+        }
         let (ready, waiting) = std::mem::take(&mut live.queued)
             .into_iter()
             .partition(|queued| queued.when.accepts(state));
@@ -774,6 +804,8 @@ impl Pane {
             reset_modes(live);
         }
         live.queued.clear();
+        live.draft.clear();
+        live.posted_at = None;
         // A typed resume redraws its session before its first prompt, as a launched one does.
         let resumes = hosted.is_some_and(|agent| cmdline_resumes(agent, &foreground.args));
         if let Some(state) = live.tracker.switch_rules(rules, resumes) {
@@ -854,16 +886,59 @@ impl Pane {
                 self.write(message(&queued.bytes, bracketed_paste(&live.term)));
             }
             live.last_output.typed(now + SUBMIT_PAUSE);
+            live.draft.submitted(now + SUBMIT_PAUSE);
             self.send(Typing::Enter);
         } else {
+            live.draft.typed(&queued.bytes, now);
             self.write(queued.bytes);
         }
     }
 
     /// Bytes a client typed (keys, the wheel as arrow keys, a paste): straight to the PTY.
     pub fn type_bytes(&self, bytes: &[u8]) {
-        self.live().last_output.typed(self.started.elapsed());
+        let now = self.started.elapsed();
+        let mut live = self.live();
+        live.last_output.typed(now);
+        live.draft.typed(bytes, now);
         self.write(bytes.to_vec());
+    }
+
+    /// Whether a channel's posts can be typed now (spec §14).
+    pub fn post_gate(&self) -> Gate {
+        self.gate(&self.live())
+    }
+
+    fn gate(&self, live: &Live) -> Gate {
+        let no_agent = (live.hosting.as_ref()).is_some_and(|hosting| hosting.hosted.is_none());
+        if no_agent || !When::Idle.accepts(live.tracker.state()) {
+            return Gate::Later;
+        }
+        let now = self.started.elapsed();
+        let after_posts = live
+            .posted_at
+            .and_then(|at| (at + BETWEEN_POSTS).checked_sub(now))
+            .filter(|wait| !wait.is_zero());
+        match after_posts.max(live.draft.holds_for(now)) {
+            Some(wait) => Gate::Wait(wait),
+            None => Gate::Ready,
+        }
+    }
+
+    /// Submits a channel's posts, `text`, if they can go in now ([`Pane::post_gate`]); false when
+    /// they can't, and nothing was typed.
+    pub fn post(&self, text: &[u8]) -> bool {
+        let mut live = self.live();
+        if self.gate(&live) != Gate::Ready {
+            return false;
+        }
+        live.posted_at = Some(self.started.elapsed());
+        let message = Queued {
+            when: When::Idle,
+            bytes: text.to_vec(),
+            submit: true,
+        };
+        self.typed(&mut live, message);
+        true
     }
 
     fn write(&self, bytes: Vec<u8>) {

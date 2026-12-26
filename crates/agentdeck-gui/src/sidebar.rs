@@ -304,6 +304,7 @@ impl SidebarView {
                         let mut alerts = notifications::pane_alerts(&this.snapshot, &snapshot);
                         let now = cx.background_executor().now();
                         this.reattached.retain(&mut alerts, &snapshot, now);
+                        alerts.extend(notifications::channel_alerts(&this.snapshot, &snapshot));
                         alerts.extend(this.prs.read(&this.snapshot, &snapshot));
                         // Only a read that succeeded lists every Workspace, so only it can tell
                         // which ones were deleted, wherever that happened.

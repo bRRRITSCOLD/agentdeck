@@ -547,8 +547,8 @@ async fn panes(client: Client, workspace: WorkspaceId) -> anyhow::Result<Workspa
 }
 
 /// Reads a [`Snapshot`]: the workspaces, then each live one's Suggestions, tabs and the panes
-/// in their layouts, then PR sync status, the pull requests and the Repositories with the
-/// Workspaces linking each.
+/// in their layouts, then PR sync status, the pull requests, the Repositories with the
+/// Workspaces linking each, and the channels.
 async fn snapshot(client: Client) -> anyhow::Result<Snapshot> {
     let workspaces = (client.workspace_list().send().await)
         .map_err(ApiError::from)?
@@ -594,6 +594,7 @@ async fn snapshot(client: Client) -> anyhow::Result<Snapshot> {
         prs: agentdeck_client::prs::list(&client).await?,
         repositories: agentdeck_client::repositories::list(&client).await?,
         suggestions,
+        channels: agentdeck_client::channels::list(&client).await?,
     })
 }
 
