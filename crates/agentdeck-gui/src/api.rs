@@ -8,14 +8,16 @@ use std::time::Duration;
 use agentdeck_client::daemon::Daemon;
 use agentdeck_client::panes::{self, pane_if_any};
 use agentdeck_client::types::{
-    Canvas, CanvasNode, DeviceSignIn, GithubAuthInfo, GithubClientIdBody, GithubRepositoryList,
-    GithubTokenBody, InputWhen, Pane, PaneInput, PanePatch, PaneRun, PrClose, PrCloseResult,
-    Repository, Settings, SettingsPatch, Tab,
+    Canvas, CanvasNode, Channel, ChannelPatch, DeviceSignIn, GithubAuthInfo, GithubClientIdBody,
+    GithubRepositoryList, GithubTokenBody, InputWhen, MemberRole, NewChannel, NewMember, Pane,
+    PaneInput, PanePatch, PaneRun, PrClose, PrCloseResult, Repository, Settings, SettingsPatch,
+    Tab,
 };
 pub use agentdeck_client::workspaces::Change;
 use agentdeck_client::{ApiError, Client};
 use agentdeck_core::{
-    CLEAR_LINE, PaneId, PrRef, RepositoryId, RepositoryName, SplitDirection, TabId, WorkspaceId,
+    CLEAR_LINE, ChannelId, ChannelRole, PaneId, PrRef, RepositoryId, RepositoryName,
+    SplitDirection, TabId, WorkspaceId,
 };
 use gpui::{App, Task};
 
@@ -96,6 +98,39 @@ pub trait Api: Send + Sync {
         nodes: Vec<CanvasNode>,
         cx: &App,
     ) -> Task<anyhow::Result<Vec<CanvasNode>>>;
+
+    /// Makes a channel called `name` in `workspace`, with the agent of the pane `first` names in
+    /// it, if any; fails with `invalid_name` or `name_taken` when it can't be called that.
+    fn new_channel(
+        &self,
+        workspace: WorkspaceId,
+        name: String,
+        first: Option<(PaneId, ChannelRole)>,
+        cx: &App,
+    ) -> Task<anyhow::Result<Channel>>;
+
+    /// Calls `channel` `name`; fails as [`Api::new_channel`] does.
+    fn rename_channel(
+        &self,
+        channel: ChannelId,
+        name: String,
+        cx: &App,
+    ) -> Task<anyhow::Result<()>>;
+
+    /// Deletes `channel` with its history.
+    fn delete_channel(&self, channel: ChannelId, cx: &App) -> Task<anyhow::Result<()>>;
+
+    /// Has the agent of `pane` join `channel` as `role`, or change its role in it.
+    fn join_channel(
+        &self,
+        channel: ChannelId,
+        pane: PaneId,
+        role: ChannelRole,
+        cx: &App,
+    ) -> Task<anyhow::Result<()>>;
+
+    /// Resumes `channel`, which sends the posts it holds; one that isn't paused stays as it is.
+    fn resume_channel(&self, channel: ChannelId, cx: &App) -> Task<anyhow::Result<()>>;
 
     /// Archives `workspace`, keeping its panes and Links. A refusal is an [`ApiError`];
     /// `panes_running` means a pane of it still runs.
@@ -380,6 +415,78 @@ impl Api for Daemon {
         })
     }
 
+    fn new_channel(
+        &self,
+        workspace: WorkspaceId,
+        name: String,
+        first: Option<(PaneId, ChannelRole)>,
+        cx: &App,
+    ) -> Task<anyhow::Result<Channel>> {
+        let client = self.client.clone();
+        let members = (first.into_iter())
+            .map(|(pane, role)| NewMember { pane, role })
+            .collect();
+        runtime::spawn(cx, async move {
+            let made = (client.channel_create().id(workspace))
+                .body(NewChannel { name, members })
+                .send()
+                .await
+                .map_err(ApiError::from)?;
+            Ok(made.into_inner())
+        })
+    }
+
+    fn rename_channel(
+        &self,
+        channel: ChannelId,
+        name: String,
+        cx: &App,
+    ) -> Task<anyhow::Result<()>> {
+        let client = self.client.clone();
+        runtime::spawn(cx, async move {
+            (client.channel_update().id(channel))
+                .body(ChannelPatch { name })
+                .send()
+                .await
+                .map_err(ApiError::from)?;
+            Ok(())
+        })
+    }
+
+    fn delete_channel(&self, channel: ChannelId, cx: &App) -> Task<anyhow::Result<()>> {
+        let client = self.client.clone();
+        runtime::spawn(cx, async move {
+            (client.channel_delete().id(channel).send().await).map_err(ApiError::from)?;
+            Ok(())
+        })
+    }
+
+    fn join_channel(
+        &self,
+        channel: ChannelId,
+        pane: PaneId,
+        role: ChannelRole,
+        cx: &App,
+    ) -> Task<anyhow::Result<()>> {
+        let client = self.client.clone();
+        runtime::spawn(cx, async move {
+            (client.channel_member_put().id(channel).pane(pane))
+                .body(MemberRole { role })
+                .send()
+                .await
+                .map_err(ApiError::from)?;
+            Ok(())
+        })
+    }
+
+    fn resume_channel(&self, channel: ChannelId, cx: &App) -> Task<anyhow::Result<()>> {
+        let client = self.client.clone();
+        runtime::spawn(cx, async move {
+            (client.channel_resume().id(channel).send().await).map_err(ApiError::from)?;
+            Ok(())
+        })
+    }
+
     fn archive_workspace(&self, workspace: WorkspaceId, cx: &App) -> Task<anyhow::Result<()>> {
         let client = self.client.clone();
         runtime::spawn(cx, async move {
@@ -660,7 +767,7 @@ pub(crate) mod fake {
     use std::collections::HashMap;
     use std::sync::Mutex;
 
-    use agentdeck_client::types::RepositoryLinks;
+    use agentdeck_client::types::{ChannelMember, RepositoryLinks};
     use agentdeck_core::{AgentState, Layout, PaneId, PaneKind};
 
     use super::*;
@@ -706,6 +813,9 @@ pub(crate) mod fake {
         .into()
     }
 
+    /// A channel asked for: its name, and the pane and role of who joins it first.
+    pub type MadeChannel = (String, Option<(PaneId, ChannelRole)>);
+
     /// Answers every read with what it holds now, and counts the snapshot reads. Writes
     /// change what it holds, as the daemon would, but broadcast nothing.
     #[derive(Default)]
@@ -734,6 +844,16 @@ pub(crate) mod fake {
         canvases: Mutex<HashMap<WorkspaceId, Vec<CanvasNode>>>,
         /// Each time nodes were placed, in order.
         pub placed: Mutex<Vec<Vec<CanvasNode>>>,
+        /// The channels made: each one's name and who joined it first, in order.
+        pub made_channels: Mutex<Vec<MadeChannel>>,
+        /// The channels renamed: each one and its new name, in order.
+        pub renamed_channels: Mutex<Vec<(ChannelId, String)>>,
+        /// The channels deleted, in order.
+        pub deleted_channels: Mutex<Vec<ChannelId>>,
+        /// The channels joined: each one, the pane and its role, in order.
+        pub joined_channels: Mutex<Vec<(ChannelId, PaneId, ChannelRole)>>,
+        /// The channels resumed, in order.
+        pub resumed_channels: Mutex<Vec<ChannelId>>,
         /// The panes closed, in order.
         pub closed: Mutex<Vec<PaneId>>,
         /// The respawns asked for: the pane and what it runs, in order.
@@ -1068,6 +1188,37 @@ pub(crate) mod fake {
             crate::overview::fixtures::id(100 + *made)
         }
 
+        /// The agent of `pane` as a channel's member.
+        fn member(&self, pane: PaneId, role: ChannelRole) -> ChannelMember {
+            let panes = self.panes.lock().unwrap();
+            let name = panes.iter().find(|held| held.id == pane);
+            ChannelMember {
+                pane,
+                role,
+                name: name.and_then(|held| held.name.clone()).unwrap_or_default(),
+            }
+        }
+
+        /// Changes the channel `id` with `f` and notes `asked` in `list`, unless a failure is
+        /// scripted.
+        fn change_channel<T>(
+            &self,
+            id: ChannelId,
+            list: &Mutex<Vec<T>>,
+            asked: T,
+            f: impl FnOnce(&mut Channel),
+        ) -> Task<anyhow::Result<()>> {
+            if let Some(err) = self.failure() {
+                return Task::ready(Err(err));
+            }
+            let mut snapshot = self.snapshot.lock().unwrap();
+            if let Some(held) = snapshot.channels.iter_mut().find(|held| held.id == id) {
+                f(held);
+            }
+            list.lock().unwrap().push(asked);
+            Task::ready(Ok(()))
+        }
+
         /// Adds a shell pane in `tab`, unplaced, in `cwd`.
         fn spawn_shell(&self, tab: TabId, cwd: String) -> PaneId {
             let pane = Pane {
@@ -1359,6 +1510,68 @@ pub(crate) mod fake {
             canvas.extend(nodes.iter().cloned());
             self.placed.lock().unwrap().push(nodes);
             Task::ready(Ok(canvas.clone()))
+        }
+
+        fn new_channel(
+            &self,
+            workspace: WorkspaceId,
+            name: String,
+            first: Option<(PaneId, ChannelRole)>,
+            _cx: &App,
+        ) -> Task<anyhow::Result<Channel>> {
+            if let Some(err) = self.failure() {
+                return Task::ready(Err(err));
+            }
+            let channel = Channel {
+                id: self.make_id(),
+                members: (first.into_iter())
+                    .map(|(pane, role)| self.member(pane, role))
+                    .collect(),
+                ..crate::overview::fixtures::channel(0, workspace, &name, false)
+            };
+            (self.snapshot.lock().unwrap().channels).push(channel.clone());
+            self.made_channels.lock().unwrap().push((name, first));
+            Task::ready(Ok(channel))
+        }
+
+        fn rename_channel(
+            &self,
+            channel: ChannelId,
+            name: String,
+            _cx: &App,
+        ) -> Task<anyhow::Result<()>> {
+            let (list, to) = (&self.renamed_channels, name.clone());
+            self.change_channel(channel, list, (channel, name), |held| held.name = to)
+        }
+
+        fn delete_channel(&self, channel: ChannelId, _cx: &App) -> Task<anyhow::Result<()>> {
+            if let Some(err) = self.failure() {
+                return Task::ready(Err(err));
+            }
+            (self.snapshot.lock().unwrap().channels).retain(|held| held.id != channel);
+            self.deleted_channels.lock().unwrap().push(channel);
+            Task::ready(Ok(()))
+        }
+
+        fn join_channel(
+            &self,
+            channel: ChannelId,
+            pane: PaneId,
+            role: ChannelRole,
+            _cx: &App,
+        ) -> Task<anyhow::Result<()>> {
+            let member = self.member(pane, role);
+            let (list, joined) = (&self.joined_channels, (channel, pane, role));
+            self.change_channel(channel, list, joined, |held| {
+                held.members.retain(|member| member.pane != pane);
+                held.members.push(member);
+            })
+        }
+
+        fn resume_channel(&self, channel: ChannelId, _cx: &App) -> Task<anyhow::Result<()>> {
+            self.change_channel(channel, &self.resumed_channels, channel, |held| {
+                (held.paused, held.held, held.agent_posts) = (false, 0, 0);
+            })
         }
 
         fn archive_workspace(&self, workspace: WorkspaceId, _cx: &App) -> Task<anyhow::Result<()>> {

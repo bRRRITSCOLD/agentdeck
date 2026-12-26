@@ -37,7 +37,7 @@ use std::sync::Arc;
 use agentdeck_client::types::{Pane, PaneRun, Tab};
 use agentdeck_client::ws;
 use agentdeck_core::ws::{Entity as Changed, ServerMessage};
-use agentdeck_core::{AgentState, Layout, PaneId, SplitDirection, TabId, WorkspaceId};
+use agentdeck_core::{AgentState, ChannelId, Layout, PaneId, SplitDirection, TabId, WorkspaceId};
 use brrritscold_core_gpui::{
     ActiveTheme as _, AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
     AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, Button,
@@ -53,8 +53,11 @@ use gpui::{
 };
 
 use crate::api::{Api, PaneAt, Split, WorkspacePanes};
-use crate::canvas::{CanvasView, CardAction, CardRequest, agent_label, card_agent};
+use crate::canvas::{
+    CanvasRequest, CanvasView, CardAction, ChannelAction, Node, agent_label, card_agent,
+};
 use crate::connection::{Connection, DaemonEvent};
+use crate::delete_channel::DeleteChannelDialog;
 use crate::group_menu::NewWorkspaceLinking;
 use crate::gui_state::{self, Side};
 use crate::keymap::{
@@ -66,7 +69,7 @@ use crate::notice::Notice;
 use crate::overview::Snapshot;
 use crate::pane::{PaneRequest, PaneView};
 use crate::pull_requests::{OpenWorkspace, PullRequestsView, Scope};
-use crate::rename_agent::RenameAgentDialog;
+use crate::rename::{self, RenameDialog};
 use crate::rereads::Rereads;
 use crate::sync_parts::OpenSettings;
 use crate::top_bar::TopBar;
@@ -112,8 +115,10 @@ pub struct WorkspaceView {
     close_dialog: DialogHandle,
     /// The panes whose close is under way; asking again meanwhile does nothing.
     closing_now: HashSet<PaneId>,
-    /// Names an agent something else.
-    rename: Entity<RenameAgentDialog>,
+    /// Names an agent or a channel something else.
+    rename: Entity<RenameDialog>,
+    /// Deletes a channel, asking first.
+    delete_channel: Entity<DeleteChannelDialog>,
     /// The last read started.
     reading: Option<Task<()>>,
     /// Whether a read has landed yet.
@@ -132,7 +137,7 @@ pub struct WorkspaceView {
     /// Its Pull requests.
     pull_requests: Entity<PullRequestsView>,
     _events: Subscription,
-    /// Carries out what a card asks for.
+    /// Carries out what a card or a hub asks for.
     _canvas: Subscription,
     /// Passes its Pull requests' asks on to the window.
     _pull_requests: [Subscription; 3],
@@ -182,10 +187,11 @@ impl WorkspaceView {
             }),
         ];
         let canvas = cx.new(|cx| CanvasView::new(workspace, api.clone(), &connection, window, cx));
-        let cards = cx.subscribe_in(&canvas, window, |this, _, request, window, cx| {
-            this.on_card(*request, window, cx);
+        let asked = cx.subscribe_in(&canvas, window, |this, _, request, window, cx| {
+            this.on_canvas_request(*request, window, cx);
         });
-        let rename = cx.new(|cx| RenameAgentDialog::new(api.clone(), window, cx));
+        let rename = cx.new(|cx| RenameDialog::new(api.clone(), window, cx));
+        let delete_channel = cx.new(|_| DeleteChannelDialog::new(api.clone()));
         let mut view = WorkspaceView {
             workspace,
             top_bar,
@@ -205,6 +211,7 @@ impl WorkspaceView {
             close_dialog: DialogHandle::new(false),
             closing_now: HashSet::new(),
             rename,
+            delete_channel,
             reading: None,
             read_once: false,
             panes_seen: false,
@@ -214,7 +221,7 @@ impl WorkspaceView {
             canvas,
             pull_requests,
             _events: events,
-            _canvas: cards,
+            _canvas: asked,
             _pull_requests: asks,
         };
         if !view.top_bar.is_archived() {
@@ -228,7 +235,6 @@ impl WorkspaceView {
     }
 
     /// The side it shows.
-    #[cfg(test)]
     pub fn side(&self) -> Side {
         self.side
     }
@@ -275,9 +281,17 @@ impl WorkspaceView {
         }
     }
 
-    /// Shows `snapshot` on its Pull requests and its cards' counts.
-    pub fn set_snapshot(&mut self, snapshot: Snapshot, cx: &mut Context<Self>) {
-        (self.canvas).update(cx, |canvas, cx| canvas.set_prs(&snapshot.prs, cx));
+    /// Shows `snapshot` on its Pull requests, its cards' counts and its hubs.
+    pub fn set_snapshot(
+        &mut self,
+        snapshot: Snapshot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.canvas.update(cx, |canvas, cx| {
+            canvas.set_prs(&snapshot.prs, cx);
+            canvas.set_channels(&snapshot.channels, window, cx);
+        });
         (self.pull_requests).update(cx, |view, cx| view.set_snapshot(snapshot, cx));
     }
 
@@ -341,9 +355,68 @@ impl WorkspaceView {
             .collect()
     }
 
-    /// Carries out what a card on its Canvas asks for.
-    fn on_card(&mut self, request: CardRequest, window: &mut Window, cx: &mut Context<Self>) {
-        let CardRequest { pane: id, action } = request;
+    /// Shows `channel` on its Canvas, selected and in view.
+    pub fn show_channel(
+        &mut self,
+        channel: ChannelId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_side(Side::Canvas, window, cx);
+        (self.canvas).update(cx, |canvas, cx| {
+            canvas.show(Node::Channel(channel), window, cx);
+        });
+    }
+
+    /// What its Canvas has selected.
+    #[cfg(test)]
+    pub fn selected_on_canvas(&self, cx: &App) -> Option<Node> {
+        self.canvas.read(cx).selected()
+    }
+
+    /// Carries out what its Canvas asks for.
+    fn on_canvas_request(
+        &mut self,
+        request: CanvasRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match request {
+            CanvasRequest::Card(pane, action) => self.on_card(pane, action, window, cx),
+            CanvasRequest::Channel(channel, action) => self.on_hub(channel, action, window, cx),
+        }
+    }
+
+    /// Carries out what a hub's menu asks for.
+    fn on_hub(
+        &mut self,
+        id: ChannelId,
+        action: ChannelAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(channel) = self.canvas.read(cx).channel(id).cloned() else {
+            return;
+        };
+        match action {
+            ChannelAction::Rename => self.rename.update(cx, |dialog, cx| {
+                let subject = rename::Subject::Channel(id);
+                dialog.open(subject, channel.name.into(), window, cx);
+            }),
+            ChannelAction::Delete => {
+                (self.delete_channel).update(cx, |dialog, cx| dialog.open(channel, window, cx));
+            }
+        }
+    }
+
+    /// Carries out what a card asks for.
+    fn on_card(
+        &mut self,
+        id: PaneId,
+        action: CardAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // The canvas's copy of the pane has heard the messages since the last read.
         let Some(pane) = self.canvas.read(cx).pane(id).cloned() else {
             return;
@@ -361,8 +434,8 @@ impl WorkspaceView {
         let Some(agent) = card_agent(pane) else {
             return;
         };
-        let name = agent_label(pane, agent);
-        (self.rename).update(cx, |dialog, cx| dialog.open(pane.id, name, window, cx));
+        let (subject, name) = (rename::Subject::Agent(pane.id), agent_label(pane, agent));
+        (self.rename).update(cx, |dialog, cx| dialog.open(subject, name, window, cx));
     }
 
     /// Closes `pane`, asking first while it runs.
@@ -605,7 +678,7 @@ impl WorkspaceView {
             return self.show_pane(tab, pane, window, cx);
         }
         self.selected = Some(tab);
-        self.canvas.update(cx, |canvas, cx| canvas.select(pane, cx));
+        (self.canvas).update(cx, |canvas, cx| canvas.select(Node::Agent(pane), cx));
         self.reread(window, cx);
     }
 
@@ -1022,7 +1095,8 @@ impl Render for WorkspaceView {
             // Penpot `Centre`: TopBar, then a side.
             .child(top_bar)
             .child(self.close_confirmation(cx))
-            .child(self.rename.clone());
+            .child(self.rename.clone())
+            .child(self.delete_channel.clone());
         if archived {
             return view.child(self.archived_note(cx));
         }
@@ -2171,6 +2245,8 @@ mod tests {
         use gpui::{Modifiers, MouseButton};
 
         use super::*;
+        use crate::overview::fixtures::channel;
+        use crate::rename::Subject;
 
         /// `impl` in pane 7, in tab 1 beside a shell, pane 8, and `codex` in pane 9, in tab 2,
         /// each with its place; the Canvas shown, drawn only as often as it asks to be.
@@ -2259,7 +2335,7 @@ mod tests {
             };
 
             pick(&harness, "card impl", "menu Rename agent", cx);
-            assert_eq!(naming(cx), Some((id(7), "impl".into())));
+            assert_eq!(naming(cx), Some((Subject::Agent(id(7)), "impl".into())));
             cx.simulate_keystrokes("escape");
             settle(&harness, cx);
             assert_eq!(naming(cx), None);
@@ -2269,7 +2345,7 @@ mod tests {
                 cx,
             );
             harness.request(0, PaneRequest::Rename, cx);
-            assert_eq!(naming(cx), Some((id(7), "impl".into())));
+            assert_eq!(naming(cx), Some((Subject::Agent(id(7)), "impl".into())));
         }
 
         #[gpui::test]
@@ -2303,8 +2379,45 @@ mod tests {
             let canvas = harness.view.read_with(cx, |view, _| view.canvas.clone());
             assert_eq!(
                 canvas.read_with(cx, |canvas, _| canvas.selected()),
-                Some(id(9))
+                Some(Node::Agent(id(9)))
             );
+        }
+
+        #[gpui::test]
+        fn should_rename_or_delete_a_channel_from_its_hub(cx: &mut TestAppContext) {
+            let (harness, cx) = open(cx);
+            let snapshot = Snapshot {
+                channels: vec![channel(5, id(1), "review", false)],
+                ..Snapshot::default()
+            };
+            harness.api.set(snapshot.clone());
+            harness.act(
+                |view, window, cx| view.set_snapshot(snapshot, window, cx),
+                cx,
+            );
+            settle(&harness, cx);
+
+            pick(&harness, "hub review", "menu Rename channel", cx);
+            let naming = harness
+                .view
+                .read_with(cx, |view, cx| view.rename.read(cx).naming(cx));
+            let review = Subject::Channel(id(5));
+            assert_eq!(naming, Some((review, "review".into())));
+            cx.simulate_keystrokes("escape");
+            settle(&harness, cx);
+
+            pick(&harness, "hub review", "menu Delete channel", cx);
+            let dialog = (harness.view).read_with(cx, |view, _| view.delete_channel.clone());
+            assert_eq!(
+                dialog.read_with(cx, |dialog, _| dialog.asking()),
+                Some(id(5))
+            );
+            let deleted = || harness.api.deleted_channels.lock().unwrap().clone();
+            assert!(deleted().is_empty());
+            cx.update(|window, cx| dialog.update(cx, |d, cx| d.delete(window, cx)));
+            settle(&harness, cx);
+            assert_eq!(deleted(), [id(5)]);
+            assert_eq!(dialog.read_with(cx, |dialog, _| dialog.asking()), None);
         }
 
         #[gpui::test]

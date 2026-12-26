@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use agentdeck_client::types::{Channel, PullRequest};
 use agentdeck_core::{
-    AgentState, ChecksState, Linking, PaneId, RepositoryId, ReviewState, WorkspaceId,
+    AgentState, ChannelId, ChecksState, Linking, PaneId, RepositoryId, ReviewState, WorkspaceId,
     pr_alerts_muted,
 };
 use agentdeck_notify::Notification;
@@ -52,8 +52,13 @@ pub enum Target {
         /// The pane.
         pane: PaneId,
     },
-    /// The workspace a paused channel is in.
-    Workspace(WorkspaceId),
+    /// The paused channel, on its workspace's Canvas.
+    Channel {
+        /// The workspace it is in.
+        workspace: WorkspaceId,
+        /// The channel.
+        channel: ChannelId,
+    },
     /// The Pull requests view at a PR's row.
     Pr(PrKey),
     /// The Pull requests view, for several PRs at once.
@@ -139,7 +144,10 @@ pub fn channel_alerts(before: &Snapshot, after: &Snapshot) -> Vec<Alert> {
                 tag: format!("channel:{}", channel.id).into(),
                 title: format!("#{} is paused", channel.name).into(),
                 body: format!("20 agent posts in a row · {}", workspace.name).into(),
-                target: Target::Workspace(workspace.id),
+                target: Target::Channel {
+                    workspace: workspace.id,
+                    channel: channel.id,
+                },
             })
         })
         .collect()
@@ -506,7 +514,10 @@ mod tests {
                     tag: "channel:00000000-0000-7000-8000-000000000005".into(),
                     title: "#impl is paused".into(),
                     body: "20 agent posts in a row · web".into(),
-                    target: Target::Workspace(id(1)),
+                    target: Target::Channel {
+                        workspace: id(1),
+                        channel: id(5),
+                    },
                 }]
             );
         }

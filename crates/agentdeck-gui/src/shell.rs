@@ -560,7 +560,7 @@ impl Shell {
         {
             view.update(cx, |view, cx| {
                 view.set_top_bar(top_bar, cx);
-                view.set_snapshot(snapshot, cx);
+                view.set_snapshot(snapshot, window, cx);
             });
             return;
         }
@@ -569,7 +569,7 @@ impl Shell {
         let view = cx.new(|cx| {
             let mut view =
                 WorkspaceView::new(selected, top_bar, api, connection, sender, window, cx);
-            view.set_snapshot(snapshot, cx);
+            view.set_snapshot(snapshot, window, cx);
             view
         });
         self._workspace = vec![
@@ -678,7 +678,8 @@ impl Shell {
     }
 
     /// Whether the user can see what `target` is about in the focused window: the pane in the
-    /// tab shown; for a PR, or several, the Pull requests view.
+    /// tab shown; the channel's workspace on its Canvas; for a PR, or several, the Pull
+    /// requests view.
     fn in_view(&self, target: notifications::Target, window: &Window, cx: &App) -> bool {
         if !window.is_window_active() {
             return false;
@@ -689,8 +690,11 @@ impl Shell {
                     (view.read(cx).shown().iter()).any(|shown| shown.read(cx).id() == pane)
                 })
             }
-            // Nothing in a workspace shows a channel's pause yet (#484).
-            notifications::Target::Workspace(_) => false,
+            notifications::Target::Channel { workspace, .. } => (self.workspace.as_ref())
+                .is_some_and(|view| {
+                    let view = view.read(cx);
+                    view.workspace() == workspace && view.side() == Side::Canvas
+                }),
             notifications::Target::Pr(_) | notifications::Target::PullRequests => {
                 self.selection == Some(Selection::PullRequests)
             }
@@ -735,8 +739,10 @@ impl Shell {
                     view.update(cx, |view, cx| view.reveal_pane(pane, window, cx));
                 }
             }
-            notifications::Target::Workspace(workspace) => {
-                self.show_workspace(workspace, window, cx);
+            notifications::Target::Channel { workspace, channel } => {
+                if let Some(view) = self.show_workspace(workspace, window, cx) {
+                    view.update(cx, |view, cx| view.show_channel(channel, window, cx));
+                }
             }
             notifications::Target::Pr(pr) => {
                 self.show_pull_requests(cx);
@@ -2839,7 +2845,19 @@ mod tests {
             use super::*;
             use agentdeck_core::ws::Entity;
 
+            use crate::canvas::Node;
+            use crate::gui_state::Side;
             use crate::overview::fixtures::channel;
+
+            impl Open {
+                /// The side the workspace shown is on, and what its Canvas has selected.
+                fn canvas(&mut self) -> (Side, Option<Node>) {
+                    self.shell.read_with(self.cx, |shell, cx| {
+                        let view = shell.workspace.as_ref().expect("a workspace").read(cx);
+                        (view.side(), view.selected_on_canvas(cx))
+                    })
+                }
+            }
 
             /// `api`'s channel `impl`, paused or not.
             fn with_channel(api: &FakeApi, paused: bool) {
@@ -2867,6 +2885,30 @@ mod tests {
                 assert_eq!(shown[0].title, "#impl is paused");
                 open.click(&shown[0].tag);
                 assert_eq!(open.showing(), Some((id(2), Some(id(2)))));
+                assert_eq!(open.canvas(), (Side::Canvas, Some(Node::Channel(id(5)))));
+            }
+
+            #[gpui::test]
+            fn should_leave_one_out_while_its_canvas_shows(cx: &mut TestAppContext) {
+                let api = daemon();
+                with_channel(&api, false);
+                let mut open = Open::new(api.clone(), cx);
+                let shell = open.shell.clone();
+                open.cx.update(|window, cx| {
+                    shell.update(cx, |shell, cx| {
+                        let view = shell.show_workspace(id(2), window, cx).expect("api");
+                        view.update(cx, |view, cx| view.set_side(Side::Canvas, window, cx));
+                    });
+                });
+                open.settle();
+
+                with_channel(&api, true);
+                open.send(ServerMessage::Changed {
+                    entity: Entity::Channel,
+                    id: id::<agentdeck_core::ChannelId>(5).to_string(),
+                });
+
+                assert!(open.shown().is_empty());
             }
         }
 
