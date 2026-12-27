@@ -398,6 +398,14 @@ fn writable(dir: &Path) -> nix::Result<()> {
 /// Whether `/proc/<pid>/stat` gives the process's state as `Z`. The command name before the
 /// state is in parentheses and may itself hold `)` or spaces.
 fn zombie(pid: u32) -> bool {
+    // Research stub (issue #523).
+    #[cfg(target_os = "macos")]
+    if true {
+        return Command::new("/bin/ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+            .is_ok_and(|out| out.stdout.trim_ascii_start().starts_with(b"Z"));
+    }
     std::fs::read_to_string(format!("/proc/{pid}/stat"))
         .ok()
         .and_then(|stat| Some(stat.rsplit_once(')')?.1.trim_start().starts_with('Z')))

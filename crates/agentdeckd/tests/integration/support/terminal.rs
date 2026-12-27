@@ -186,6 +186,16 @@ pub async fn in_state(client: &Client, pane: PaneId, state: AgentState) -> Pane 
 
 /// Whether process `pid` is alive (a zombie counts as dead).
 pub fn alive(pid: u32) -> bool {
+    // Research stub (issue #523).
+    #[cfg(target_os = "macos")]
+    if true {
+        let out = std::process::Command::new("/bin/ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+            .expect("running ps");
+        let stat = out.stdout.trim_ascii();
+        return !stat.is_empty() && !stat.starts_with(b"Z");
+    }
     std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
         stat.rsplit(')')
             .next()

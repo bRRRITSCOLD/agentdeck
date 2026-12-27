@@ -1197,9 +1197,58 @@ fn reset_modes(live: &mut Live) {
     live.fanout.output(RESET_MODES);
 }
 
+/// Research stubs (issue #523): what `/proc` answers on Linux, asked of `ps` and `lsof`. Slow and
+/// lossy (an argument with a space is split); never for merging.
+#[cfg(target_os = "macos")]
+mod research {
+    use std::path::Path;
+    use std::process::Command;
+
+    pub fn run(program: &str, args: &[&str]) -> String {
+        Command::new(program)
+            .args(args)
+            .output()
+            .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+            .unwrap_or_default()
+    }
+
+    pub fn ps(pid: i32, field: &str) -> Option<String> {
+        let text = run(
+            "/bin/ps",
+            &["-ww", "-o", &format!("{field}="), "-p", &pid.to_string()],
+        );
+        let text = text.trim();
+        (!text.is_empty()).then(|| text.to_owned())
+    }
+
+    fn pids(text: &str) -> Vec<i32> {
+        let daemon = i32::try_from(std::process::id()).ok();
+        text.split_whitespace()
+            .filter_map(|pid| pid.parse().ok())
+            .filter(|pid| Some(*pid) != daemon)
+            .collect()
+    }
+
+    pub fn processes() -> Vec<i32> {
+        pids(&run("/bin/ps", &["-axo", "pid="]))
+    }
+
+    pub fn holders(tty: &Path) -> Vec<i32> {
+        pids(&run("/usr/sbin/lsof", &["-t", &tty.display().to_string()]))
+    }
+}
+
 /// Process `leader`, the PTY's foreground process group's leader, from `/proc`: `None` when its
 /// name can't be read.
 fn foreground(leader: i32) -> Option<Foreground> {
+    #[cfg(target_os = "macos")]
+    if true {
+        let args = research::ps(leader, "args")?;
+        return Some(Foreground {
+            name: research::ps(leader, "ucomm")?,
+            args: args.split_whitespace().map(str::to_owned).collect(),
+        });
+    }
     let name = std::fs::read_to_string(format!("/proc/{leader}/comm")).ok()?;
     let cmdline = std::fs::read(format!("/proc/{leader}/cmdline")).unwrap_or_default();
     let args = (cmdline.split(|byte| *byte == 0))
@@ -1215,6 +1264,13 @@ fn foreground(leader: i32) -> Option<Foreground> {
 /// Process `pid`'s working directory, from `/proc`: `None` once it can't be read. A directory
 /// removed since reads as its old path.
 fn process_cwd(pid: i32) -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    if true {
+        let pid = pid.to_string();
+        return research::run("/usr/sbin/lsof", &["-a", "-d", "cwd", "-p", &pid, "-Fn"])
+            .lines()
+            .find_map(|line| line.strip_prefix('n').map(PathBuf::from));
+    }
     let cwd = std::fs::read_link(format!("/proc/{pid}/cwd")).ok()?;
     let removed = cwd
         .to_str()
@@ -1226,6 +1282,10 @@ fn process_cwd(pid: i32) -> Option<PathBuf> {
 fn this_host() -> Option<&'static str> {
     static HOST: OnceLock<Option<String>> = OnceLock::new();
     HOST.get_or_init(|| {
+        #[cfg(target_os = "macos")]
+        if true {
+            return Some(research::run("/bin/hostname", &[]).trim().to_owned());
+        }
         std::fs::read_to_string("/proc/sys/kernel/hostname")
             .ok()
             .map(|name| name.trim().to_owned())
@@ -1245,6 +1305,17 @@ const EXIT_GRACE: Duration = Duration::from_secs(1);
 /// session the pane knows, so every process holding `tty`, the PTY's slave, gets it too.
 fn hang_up(leader: i32, tty: Option<&Path>) {
     let _ = killpg(Pid::from_raw(leader), Signal::SIGHUP);
+    #[cfg(target_os = "macos")]
+    if true {
+        let holding = tty.map(research::holders).unwrap_or_default();
+        for pid in research::processes() {
+            let session = nix::unistd::getsid(Some(Pid::from_raw(pid)));
+            if session == Ok(Pid::from_raw(leader)) || holding.contains(&pid) {
+                let _ = kill(Pid::from_raw(pid), Signal::SIGHUP);
+            }
+        }
+        return;
+    }
     for pid in processes() {
         let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
         if session_of(&stat) == Some(leader) || tty.is_some_and(|tty| holds(pid, tty)) {
@@ -1256,6 +1327,10 @@ fn hang_up(leader: i32, tty: Option<&Path>) {
 /// Sends SIGKILL to every process holding `tty`, the PTY's slave: what ignored [`hang_up`]'s
 /// SIGHUP, so the PTY closes and the pane's reader thread, which keeps the pane alive, ends.
 fn kill_holders(tty: &Path) {
+    #[cfg(target_os = "macos")]
+    for pid in research::holders(tty) {
+        let _ = kill(Pid::from_raw(pid), Signal::SIGKILL);
+    }
     for pid in processes().filter(|pid| holds(*pid, tty)) {
         let _ = kill(Pid::from_raw(pid), Signal::SIGKILL);
     }

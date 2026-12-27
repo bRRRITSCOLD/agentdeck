@@ -43,7 +43,7 @@ const STUB_CODEX: &str = r#"#!/bin/sh
 log="$(dirname "$0")/../agents/$AGENTDECK_PANE"
 mkdir -p "$log"
 { for arg in "$@"; do printf '%s\0' "$arg"; done; printf '\036'; } > "$log/argv"
-id=$(cat /proc/sys/kernel/random/uuid)
+id=$(cat /proc/sys/kernel/random/uuid 2>/dev/null || uuidgen | tr A-Z a-z)
 dir="${CODEX_HOME:-$HOME/.codex}/sessions/2026/11/12"
 mkdir -p "$dir"
 : > "$dir/rollout-2026-11-12T09-00-00-$id.jsonl"
@@ -323,6 +323,16 @@ pub fn parent_pid(pid: u32) -> Option<u32> {
 /// `/proc/<pid>/stat` after the command name, which is in parentheses and may itself hold `)`
 /// or spaces.
 fn stat_after_comm(pid: u32) -> Option<String> {
+    // Research stub (issue #523): the state's letter and the parent, as `/proc` orders them.
+    #[cfg(target_os = "macos")]
+    if true {
+        let out = Command::new("/bin/ps")
+            .args(["-o", "stat=,ppid=", "-p", &pid.to_string()])
+            .output()
+            .expect("running ps");
+        let text = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        return (!text.is_empty()).then_some(text);
+    }
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let (_, after_comm) = stat.rsplit_once(')')?;
     Some(after_comm.to_owned())
@@ -373,6 +383,22 @@ fn signal(name: &str, pid: u32) {
 fn kill_left_running(root: &Path) {
     let mut marker = b"XDG_RUNTIME_DIR=".to_vec();
     marker.extend_from_slice(root.join("run").as_os_str().as_bytes());
+    #[cfg(target_os = "macos")]
+    {
+        // Research stub (issue #523): the environment as `ps -E` shows it.
+        let marker = String::from_utf8_lossy(&marker).into_owned();
+        let out = Command::new("/bin/ps")
+            .args(["-axwwE", "-o", "pid=,command="])
+            .output()
+            .expect("running ps");
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let mut words = line.split_whitespace();
+            let Some(pid) = words.next() else { continue };
+            if words.any(|word| word == marker) {
+                let _ = Command::new("kill").args(["-KILL", pid]).status();
+            }
+        }
+    }
     let pids = std::fs::read_dir("/proc")
         .into_iter()
         .flatten()

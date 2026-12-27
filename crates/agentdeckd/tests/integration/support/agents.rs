@@ -36,7 +36,7 @@ if [ -e broken ] || { [ -n "$session" ] && [ -e lost-session ]; }; then
   exit 1
 fi
 if [ -z "$session" ]; then
-  id=${chosen:-$(cat /proc/sys/kernel/random/uuid)}
+  id=${chosen:-$(cat /proc/sys/kernel/random/uuid 2>/dev/null || uuidgen | tr A-Z a-z)}
   project="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$(pwd -P | sed 's/[^A-Za-z0-9]/-/g')"
   mkdir -p "$project"
   : > "$project/$id.jsonl"
@@ -73,7 +73,7 @@ if [ -n "$session" ] && [ -e lost-session ]; then
   exit 1
 fi
 if [ -z "$resuming" ]; then
-  id=$(cat /proc/sys/kernel/random/uuid)
+  id=$(cat /proc/sys/kernel/random/uuid 2>/dev/null || uuidgen | tr A-Z a-z)
   dir="${CODEX_HOME:-$HOME/.codex}/sessions/2026/11/11"
   mkdir -p "$dir"
   printf '{"type":"session_meta","payload":{"id":"%s","cwd":"%s"}}\n' "$id" "$(pwd -P)" \

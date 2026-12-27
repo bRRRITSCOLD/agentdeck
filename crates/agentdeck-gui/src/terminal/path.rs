@@ -85,6 +85,12 @@ pub use agentdeck_core::state::osc::file_uri;
 pub fn this_host() -> Option<&'static str> {
     static HOST: OnceLock<Option<String>> = OnceLock::new();
     HOST.get_or_init(|| {
+        // Research stub (issue #523).
+        #[cfg(target_os = "macos")]
+        if true {
+            let out = std::process::Command::new("/bin/hostname").output().ok()?;
+            return Some(String::from_utf8_lossy(&out.stdout).trim().to_owned());
+        }
         std::fs::read_to_string("/proc/sys/kernel/hostname")
             .ok()
             .map(|name| name.trim().to_owned())

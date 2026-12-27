@@ -187,6 +187,22 @@ impl Drop for TestDaemon {
 fn kill_left_running(root: &Path) {
     let mut marker = b"XDG_RUNTIME_DIR=".to_vec();
     marker.extend_from_slice(root.join("run").as_os_str().as_bytes());
+    #[cfg(target_os = "macos")]
+    {
+        // Research stub (issue #523): the environment as `ps -E` shows it.
+        let marker = String::from_utf8_lossy(&marker).into_owned();
+        let out = Command::new("/bin/ps")
+            .args(["-axwwE", "-o", "pid=,command="])
+            .output()
+            .expect("running ps");
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let mut words = line.split_whitespace();
+            let Some(pid) = words.next() else { continue };
+            if words.any(|word| word == marker) {
+                let _ = Command::new("kill").args(["-KILL", pid]).status();
+            }
+        }
+    }
     let pids = std::fs::read_dir("/proc")
         .into_iter()
         .flatten()
