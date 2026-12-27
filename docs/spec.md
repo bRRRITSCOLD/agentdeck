@@ -871,10 +871,10 @@ CREATE TABLE canvas_nodes (          -- where the user, or the GUI for them, put
 ### Live terminals
 
 - From 80%, each agent on screen attaches (§5) and draws under its pane header, with the agent's name as title. The header is its normal size at every zoom, and the ports sit level with it. One that leaves the view, by a pan, a zoom out or another side showing, detaches after 5 s, so a pan back is free.
-- It never resizes the pane, nor makes itself `primary` (§5): it shows the pane's own grid at the zoomed text size, to the nearest half pixel, from the left, cut off at the node's edge. The last row in use sits at the bottom, so what is cut off is the oldest; rows that all fit start at the top. So zooming doesn't make agents redraw, and the split view keeps its size.
+- It never resizes the pane, nor makes itself `primary` (§5): it shows the pane's own grid at the zoomed text size, to the nearest half pixel, from the left, cut off at the node's edge, whole rows only. It shows the last rows in use, so what is cut off is the oldest; rows that all fit start at the top. So zooming doesn't make agents redraw, and the split view keeps its size.
 - A click in it gives it the keyboard, so a dialog can be answered in place, and selects nothing. Every key is then its program's, Tab, Enter and Escape included; a click on the canvas takes the keyboard back, as does the terminal leaving the view.
 - Its header is what a card is: a click selects it, a drag moves it, a double-click opens it in Focus, and its `…` holds the card's menu. So does a right-click on the terminal, unless its program has asked for the mouse.
-- The wheel scrolls the terminal that has the keyboard and pans everywhere else; `ctrl`-wheel zooms over both.
+- The wheel scrolls the terminal that has the keyboard and pans everywhere else; `ctrl`-wheel zooms over both. In a terminal whose first rows are cut off it moves over the pane's own rows first, up to the very first or back to the last in use, and what it turns past them is the program's or the scrollback's, as in a split (§11): so everything a program can scroll to can be seen. Typing or pasting shows the last rows again.
 - An exited agent keeps its last screen and says so in its header. **Restart agent** and **Open shell** are in Focus and in Panes.
 
 ### Channels on the canvas

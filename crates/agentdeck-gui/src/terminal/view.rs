@@ -7,7 +7,8 @@
 //!
 //! On a canvas (spec §15) it has a zoom instead ([`TerminalView::set_zoom`]): it shows the pane
 //! at the size the pane has, cut off where there is no room, and neither resizes it nor claims
-//! it. The wheel is the canvas's there unless the terminal has the keyboard.
+//! it. The wheel is the canvas's there unless the terminal has the keyboard: then it first
+//! brings the rows cut off into view, and what it turns past them is the program's.
 //!
 //! Selection, after GNOME Terminal: drag to select cells, double-click for a word,
 //! triple-click for a line, shift-click to extend. `secondary-shift-c` copies it and
@@ -129,6 +130,9 @@ pub struct TerminalView {
     /// Its text's size against the normal one, on a canvas; `None` where the pane takes the
     /// size that fits.
     zoom: Option<f32>,
+    /// How many of the rows cut off at the top there show after all; the wheel moves it, and
+    /// typing puts it back to none.
+    raised: usize,
     /// Where the grid was last laid out.
     layout: Option<Layout>,
     /// The button pressed here and not yet let go.
@@ -171,6 +175,7 @@ impl TerminalView {
             sender,
             attachment: Attachment::Attaching,
             zoom: None,
+            raised: 0,
             layout: None,
             held: None,
             reported: None,
@@ -200,6 +205,7 @@ impl TerminalView {
             (Some(zoom), Attachment::Live(screen)) => Fit::Shown {
                 grid: screen.size(),
                 zoom,
+                raised: self.raised,
             },
             _ => Fit::Filled,
         }
@@ -348,9 +354,23 @@ impl TerminalView {
             return;
         };
         screen.scroll_to_bottom();
+        self.raised = 0;
         let _ = self.sender.input(self.channel, &bytes);
         cx.stop_propagation();
         cx.notify();
+    }
+
+    /// Moves the grid by as many of `lines` as it can, up to its first row (positive) or back to
+    /// its last in use, where a canvas cuts it off; the lines left over.
+    fn raise(&mut self, lines: i32, cx: &mut Context<Self>) -> i32 {
+        let cut = self.layout.map_or(0, |layout| layout.cut) as i32;
+        let from = (self.raised as i32).min(cut);
+        let to = from.saturating_add(lines).clamp(0, cut);
+        if to != from {
+            self.raised = to as usize;
+            cx.notify();
+        }
+        lines - (to - from)
     }
 
     fn on_scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -369,7 +389,7 @@ impl TerminalView {
         } else {
             delta.y
         };
-        let lines = (pixels / line).round() as i32;
+        let lines = self.raise((pixels / line).round() as i32, cx);
         if lines == 0 {
             return;
         }
@@ -643,6 +663,7 @@ impl TerminalView {
         }
         let bytes = input::paste(text, screen.bracketed_paste());
         screen.scroll_to_bottom();
+        self.raised = 0;
         let _ = self.sender.input(self.channel, &bytes);
         cx.notify();
     }
@@ -670,6 +691,7 @@ impl TerminalView {
         };
         if !text.is_empty() {
             screen.scroll_to_bottom();
+            self.raised = 0;
             let _ = self.sender.input(self.channel, text.as_bytes());
         }
     }
@@ -1456,6 +1478,66 @@ mod tests {
             // X10 coordinates: 32 and the cell counted from 1.
             let press = [0x1b, b'[', b'M', 32, 32 + 2, 32 + 90];
             assert_eq!(harness.sent(), [Outgoing::Input(1, press.to_vec())]);
+        }
+
+        /// A full-screen program that takes the wheel, using all 90 rows.
+        fn full_screen() -> Vec<u8> {
+            let lines: String = (0..89).map(|n| format!("{n}\r\n")).collect();
+            format!("\x1b[?1049h\x1b[?1000h\x1b[?1006h{lines}> ").into_bytes()
+        }
+
+        /// The wheel's button in the reports `sent`, and how many there are.
+        fn wheeled(sent: &[u8]) -> (u32, usize) {
+            let text = String::from_utf8_lossy(sent);
+            let reports: Vec<&str> = text.split("\x1b[<").skip(1).collect();
+            let button = reports[0].split(';').next().unwrap();
+            (button.parse().unwrap(), reports.len())
+        }
+
+        #[gpui::test]
+        fn should_wheel_to_its_first_row_before_the_program_hears_of_it(cx: &mut TestAppContext) {
+            let (mut harness, cx) = zoomed(&full_screen(), cx);
+            let Layout { top, cut, fits, .. } = layout(&harness, cx);
+            assert_eq!((top, cut), (90 - fits, 90 - fits), "its last rows show");
+            let at = harness.at(top + 1, 0, Side::Left, cx);
+
+            harness.wheel(at, cut as f32 - 1., Modifiers::none(), cx);
+            assert_eq!(layout(&harness, cx).top, 1);
+            assert_eq!(harness.sent(), []);
+
+            harness.wheel(at, 3., Modifiers::none(), cx);
+            assert_eq!(layout(&harness, cx).top, 0);
+            let sent = harness.sent();
+            assert!(
+                matches!(&sent[..], [Outgoing::Input(1, up)] if wheeled(up) == (64, 2)),
+                "what is left: {sent:?}"
+            );
+
+            harness.wheel(at, -2., Modifiers::none(), cx);
+            assert_eq!(layout(&harness, cx).top, 2);
+            assert_eq!(harness.sent(), []);
+
+            harness.wheel(at, 1. - cut as f32, Modifiers::none(), cx);
+            assert_eq!(layout(&harness, cx).top, cut);
+            let sent = harness.sent();
+            assert!(
+                matches!(&sent[..], [Outgoing::Input(1, down)] if wheeled(down) == (65, 1)),
+                "{sent:?}"
+            );
+        }
+
+        #[gpui::test]
+        fn should_show_its_last_row_again_once_typed_in(cx: &mut TestAppContext) {
+            let (harness, cx) = zoomed(&full_screen(), cx);
+            let Layout { top, cut, .. } = layout(&harness, cx);
+            let at = harness.at(top + 1, 0, Side::Left, cx);
+            harness.wheel(at, cut as f32, Modifiers::none(), cx);
+            assert_eq!(layout(&harness, cx).top, 0);
+
+            cx.simulate_keystrokes("a");
+            harness.draw(cx);
+
+            assert_eq!(layout(&harness, cx).top, cut);
         }
     }
 
