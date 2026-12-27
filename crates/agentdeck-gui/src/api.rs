@@ -160,6 +160,9 @@ pub trait Api: Send + Sync {
     /// Resumes `channel`, which sends the posts it holds; one that isn't paused stays as it is.
     fn resume_channel(&self, channel: ChannelId, cx: &App) -> Task<anyhow::Result<()>>;
 
+    /// Adds the rule that lets Codex post without asking to Codex's rules (spec §14).
+    fn add_codex_rule(&self, cx: &App) -> Task<anyhow::Result<()>>;
+
     /// Archives `workspace`, keeping its panes and Links. A refusal is an [`ApiError`];
     /// `panes_running` means a pane of it still runs.
     fn archive_workspace(&self, workspace: WorkspaceId, cx: &App) -> Task<anyhow::Result<()>>;
@@ -580,6 +583,14 @@ impl Api for Daemon {
         })
     }
 
+    fn add_codex_rule(&self, cx: &App) -> Task<anyhow::Result<()>> {
+        let client = self.client.clone();
+        runtime::spawn(cx, async move {
+            (client.codex_rule_put().send().await).map_err(ApiError::from)?;
+            Ok(())
+        })
+    }
+
     fn archive_workspace(&self, workspace: WorkspaceId, cx: &App) -> Task<anyhow::Result<()>> {
         let client = self.client.clone();
         runtime::spawn(cx, async move {
@@ -851,6 +862,11 @@ async fn snapshot(client: Client) -> anyhow::Result<Snapshot> {
         repositories: agentdeck_client::repositories::list(&client).await?,
         suggestions,
         channels: agentdeck_client::channels::list(&client).await?,
+        // Only an offer hangs on it, so failing to read it fails nothing else.
+        codex_rule: (agentdeck_client::codex::rule(&client).await).unwrap_or_else(|err| {
+            tracing::warn!("reading the Codex rule: {err}");
+            None
+        }),
     })
 }
 
@@ -860,7 +876,7 @@ pub(crate) mod fake {
     use std::collections::HashMap;
     use std::sync::Mutex;
 
-    use agentdeck_client::types::{ChannelMember, RepositoryLinks};
+    use agentdeck_client::types::{ChannelMember, CodexRule, RepositoryLinks};
     use agentdeck_core::{AgentState, Layout, PaneId, PaneKind};
 
     use super::*;
@@ -884,6 +900,15 @@ pub(crate) mod fake {
             gui: GuiSettings { confirm_quit: true },
             channels: ChannelsSettings { pause_after: 20 },
             overridden_by_env: Vec::new(),
+        }
+    }
+
+    /// The rule that lets Codex post without asking, which Codex has once `added`.
+    pub fn codex_rule(added: bool) -> CodexRule {
+        CodexRule {
+            path: "/home/me/.codex/rules/agentdeck.rules".into(),
+            line: r#"prefix_rule(pattern = ["agentdeck", "send"], decision = "allow")"#.into(),
+            added,
         }
     }
 
@@ -953,6 +978,8 @@ pub(crate) mod fake {
         pub left_channels: Mutex<Vec<(ChannelId, PaneId)>>,
         /// The channels resumed, in order.
         pub resumed_channels: Mutex<Vec<ChannelId>>,
+        /// How often the Codex rule was added.
+        codex_rules_added: Mutex<usize>,
         /// Every channel's posts, oldest first.
         posts: Mutex<HashMap<ChannelId, Vec<Message>>>,
         /// The pages of posts read, in order: the channel, and the post they are before.
@@ -1044,6 +1071,11 @@ pub(crate) mod fake {
         }
 
         /// What it holds now.
+        /// How often the Codex rule was added.
+        pub fn codex_rules_added(&self) -> usize {
+            *self.codex_rules_added.lock().unwrap()
+        }
+
         pub fn snapshot_now(&self) -> Snapshot {
             self.snapshot.lock().unwrap().clone()
         }
@@ -1752,6 +1784,15 @@ pub(crate) mod fake {
                 return Task::ready(Err(err));
             }
             self.sent.lock().unwrap().push((pane, text));
+            Task::ready(Ok(()))
+        }
+
+        fn add_codex_rule(&self, _cx: &App) -> Task<anyhow::Result<()>> {
+            if let Some(err) = self.failure() {
+                return Task::ready(Err(err));
+            }
+            self.snapshot.lock().unwrap().codex_rule = Some(codex_rule(true));
+            *self.codex_rules_added.lock().unwrap() += 1;
             Task::ready(Ok(()))
         }
 

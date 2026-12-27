@@ -62,6 +62,7 @@ use crate::canvas::{
     self, CanvasRequest, CanvasView, CardAction, ChannelAction, Node, agent_label, card_agent,
     toast_failure,
 };
+use crate::codex_rule::CodexRuleDialog;
 use crate::connection::{Connection, DaemonEvent};
 use crate::delete_channel::DeleteChannelDialog;
 use crate::group_menu::NewWorkspaceLinking;
@@ -127,6 +128,7 @@ pub struct WorkspaceView {
     rename: Entity<RenameDialog>,
     /// Deletes a channel, asking first.
     delete_channel: Entity<DeleteChannelDialog>,
+    codex_rule: Entity<CodexRuleDialog>,
     /// The last read started.
     reading: Option<Task<()>>,
     /// Whether a read has landed yet.
@@ -207,6 +209,7 @@ impl WorkspaceView {
         ];
         let rename = cx.new(|cx| RenameDialog::new(api.clone(), window, cx));
         let delete_channel = cx.new(|_| DeleteChannelDialog::new(api.clone()));
+        let codex_rule = cx.new(|_| CodexRuleDialog::new(api.clone()));
         let mut view = WorkspaceView {
             workspace,
             top_bar,
@@ -228,6 +231,7 @@ impl WorkspaceView {
             closing_now: HashSet::new(),
             rename,
             delete_channel,
+            codex_rule,
             reading: None,
             read_once: false,
             panes_seen: false,
@@ -356,6 +360,7 @@ impl WorkspaceView {
         self.canvas.update(cx, |canvas, cx| {
             canvas.set_prs(&snapshot.prs, cx);
             canvas.set_channels(&snapshot.channels, window, cx);
+            canvas.set_codex_rule(snapshot.codex_rule.as_ref(), cx);
         });
         (self.pull_requests).update(cx, |view, cx| view.set_snapshot(snapshot, cx));
     }
@@ -451,6 +456,11 @@ impl WorkspaceView {
             CanvasRequest::Focus(panes) => self.focus_on(panes, window, cx),
             CanvasRequest::Card(pane, action) => self.on_card(*pane, *action, window, cx),
             CanvasRequest::Channel(channel, action) => self.on_hub(*channel, *action, window, cx),
+            CanvasRequest::AllowCodex => {
+                if let Some(rule) = self.canvas.read(cx).codex_rule().cloned() {
+                    (self.codex_rule).update(cx, |dialog, cx| dialog.open(rule, window, cx));
+                }
+            }
         }
     }
 
@@ -1316,6 +1326,7 @@ impl Render for WorkspaceView {
             .child(self.close_confirmation(cx))
             .child(self.rename.clone())
             .child(self.delete_channel.clone())
+            .child(self.codex_rule.clone())
             .children(self.under_bar(cx));
         let panel = (self.canvas.read(cx).panel()).filter(|_| self.side == Side::Canvas);
         let shortcuts = !self.top_bar.is_archived() && self.side == Side::Panes;
@@ -2661,6 +2672,27 @@ mod tests {
             settle(&harness, cx);
             assert_eq!(deleted(), [id(5)]);
             assert_eq!(dialog.read_with(cx, |dialog, _| dialog.asking()), None);
+        }
+
+        #[gpui::test]
+        fn should_ask_before_letting_codex_post(cx: &mut TestAppContext) {
+            let (harness, cx) = open(cx);
+            let snapshot = Snapshot {
+                codex_rule: Some(crate::api::fake::codex_rule(false)),
+                ..Snapshot::default()
+            };
+            harness.act(
+                |view, window, cx| {
+                    view.set_snapshot(snapshot, window, cx);
+                    view.on_canvas_request(&CanvasRequest::AllowCodex, window, cx);
+                },
+                cx,
+            );
+            settle(&harness, cx);
+
+            let dialog = (harness.view).read_with(cx, |view, _| view.codex_rule.clone());
+            assert!(dialog.read_with(cx, |dialog, _| dialog.is_open()));
+            assert_eq!(harness.api.codex_rules_added(), 0);
         }
 
         mod focus {

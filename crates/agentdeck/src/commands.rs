@@ -459,7 +459,7 @@ async fn allow_codex_send(client: &Client, yes: bool) -> anyhow::Result<Output> 
     let added = client.codex_rule_put().send().await;
     let rule = added.map_err(ApiError::from)?.into_inner();
     let human = format!(
-        "added the rule to {}\nStart any Codex that is running again\n",
+        "added the rule to {}\nRestart any Codex that is running\n",
         rule.path
     );
     Output::new(&rule, human)

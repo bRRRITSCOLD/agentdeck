@@ -23,13 +23,14 @@
 //! a card's time next says something else.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use agentdeck_client::types::{CanvasNode, Channel, Pane, PullRequest};
+use agentdeck_client::types::{CanvasNode, Channel, ChannelMember, CodexRule, Pane, PullRequest};
 use agentdeck_client::ws;
 use agentdeck_core::ws::{Entity as Changed, ServerMessage};
-use agentdeck_core::{AgentState, ChannelId, ChannelRole, PaneId, WorkspaceId};
+use agentdeck_core::{Agent, AgentState, ChannelId, ChannelRole, PaneId, WorkspaceId};
 use brrritscold_core_gpui::{
     ActiveTheme as _, Button, ButtonSize, ButtonVariant, DropdownMenu, IconName, Separator,
     SeparatorOrientation, TooltipContent,
@@ -71,6 +72,7 @@ use crate::notice::{Notice, NoticeAction};
 use crate::pane;
 use crate::pane_header::PaneHeader;
 use crate::rereads::Rereads;
+use crate::suggestion_strip::{RowAction, Sentence, suggestion_row};
 use crate::terminal;
 use crate::workspace::failed;
 
@@ -185,6 +187,8 @@ pub enum CanvasRequest {
     Card(PaneId, CardAction),
     /// This channel's hub does.
     Channel(ChannelId, ChannelAction),
+    /// Ask whether to let Codex post without asking.
+    AllowCodex,
 }
 
 /// Where the nodes are, as read.
@@ -253,8 +257,11 @@ struct Before {
     camera: Option<Camera>,
 }
 
-/// How high the toolbar and the zoom controls are.
+/// How high the toolbar, the zoom controls and the Codex offer are.
 const BAR: Pixels = px(40.);
+
+/// How wide the Codex offer is.
+const OFFER: Pixels = px(504.);
 
 /// What an Undo that fails says.
 const UNTIDY_FAILED: &str = "Couldn't put the canvas back";
@@ -310,6 +317,8 @@ pub struct CanvasView {
     channels: Vec<Channel>,
     /// The pull requests PR sync keeps.
     prs: Vec<PullRequest>,
+    /// The rule that lets Codex post without asking; `None` when the daemon can't say.
+    codex_rule: Option<CodexRule>,
     places: Places,
     /// Places not saved yet, which win over `places`.
     unsaved: HashMap<Node, Place>,
@@ -381,6 +390,7 @@ impl CanvasView {
             panes: None,
             channels: Vec::new(),
             prs: Vec::new(),
+            codex_rule: None,
             places: Places::Reading,
             unsaved: HashMap::new(),
             camera,
@@ -483,6 +493,31 @@ impl CanvasView {
             self.prs = prs.to_vec();
             cx.notify();
         }
+    }
+
+    /// Takes the rule that lets Codex post without asking, as last read.
+    pub fn set_codex_rule(&mut self, rule: Option<&CodexRule>, cx: &mut Context<Self>) {
+        if self.codex_rule.as_ref() != rule {
+            self.codex_rule = rule.cloned();
+            cx.notify();
+        }
+    }
+
+    /// The rule that lets Codex post without asking.
+    pub fn codex_rule(&self) -> Option<&CodexRule> {
+        self.codex_rule.as_ref()
+    }
+
+    /// Whether to offer that rule: Codex runs as a member of a channel here and hasn't the
+    /// rule, and the offer wasn't told Not now. A listener never posts.
+    fn offers_codex_rule(&self, cx: &App) -> bool {
+        let posts = |member: &ChannelMember| {
+            member.role == ChannelRole::Member
+                && self.pane(member.pane).and_then(pane::running_agent) == Some(Agent::Codex)
+        };
+        self.codex_rule.as_ref().is_some_and(|rule| !rule.added)
+            && self.channels.iter().flat_map(|c| &c.members).any(posts)
+            && !gui_state::read(cx, |state| state.codex_offer_dismissed)
     }
 
     /// The pane `id` as it last heard of it.
@@ -2134,6 +2169,62 @@ impl CanvasView {
             .p(space::S1 - px(1.))
     }
 
+    /// Penpot `CodexOffer`, at the bottom left; none on a canvas too narrow for it. `above` is
+    /// how far up the zoom controls are.
+    fn codex_offer(&self, above: Pixels, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let room = self.bounds.size.width - space::S4 * 2.;
+        if room < OFFER || !self.offers_codex_rule(cx) {
+            return None;
+        }
+        // Above the zoom controls and the minimap where it doesn't fit beside them.
+        let up = match room < OFFER + space::S2 + minimap::SIZE.width {
+            true => above + BAR + space::S2,
+            false => px(0.),
+        };
+        let canvas = cx.entity().downgrade();
+        let allow = {
+            let canvas = canvas.clone();
+            move |_: &mut Window, cx: &mut App| {
+                let _ = canvas.update(cx, |_, cx| cx.emit(CanvasRequest::AllowCodex));
+            }
+        };
+        let not_now = move |_: &mut Window, cx: &mut App| {
+            gui_state::update(cx, |state| state.codex_offer_dismissed = true);
+            let _ = canvas.update(cx, |_, cx| cx.notify());
+        };
+        let row = suggestion_row(
+            "codex offer".into(),
+            IconName::Hash,
+            Sentence {
+                selector: "codex offer text".into(),
+                lead: "",
+                name: "".into(),
+                tail: "Codex may ask you before each post.".into(),
+            },
+            [
+                RowAction {
+                    id: "codex-offer-allow".into(),
+                    label: "Always allow",
+                    selector: "codex offer allow".into(),
+                    on_click: Rc::new(allow),
+                },
+                RowAction {
+                    id: "codex-offer-not-now".into(),
+                    label: "Not now",
+                    selector: "codex offer not now".into(),
+                    on_click: Rc::new(not_now),
+                },
+            ],
+            cx,
+        );
+        let bar = self.bar(cx).bottom(space::S4 + up).left(space::S4);
+        let bar = bar.w(OFFER).pl(space::S3 - px(1.));
+        Some(
+            bar.child(div().flex_1().min_w_0().child(row))
+                .into_any_element(),
+        )
+    }
+
     /// The rule between a bar's groups of buttons.
     fn bar_rule() -> Div {
         div()
@@ -2464,6 +2555,7 @@ impl Render for CanvasView {
             })
             .child(self.toolbar(cx))
             .child(self.zoom_controls(above, cx))
+            .children(self.codex_offer(above, cx))
             .children(map.map(|map| self.minimap(map, cx)))
             .children(self.menu.as_ref().map(|(menu, _)| menu.clone()))
             .children(form)
@@ -2474,12 +2566,10 @@ impl Render for CanvasView {
 #[cfg(test)]
 pub(super) mod tests {
     use std::cell::RefCell;
-    use std::rc::Rc;
 
-    use agentdeck_client::types::ChannelMember;
     use agentdeck_client::ws::{Event, Outgoing, Remote};
+    use agentdeck_core::PaneKind;
     use agentdeck_core::ws::{ClientMessage, StreamId};
-    use agentdeck_core::{Agent, PaneKind};
     use brrritscold_core_gpui::Root;
     use gpui::{Modifiers, ScrollDelta, TestAppContext, TouchPhase, VisualTestContext, size};
 
@@ -4691,6 +4781,124 @@ pub(super) mod tests {
             settle(cx);
             assert!(cx.debug_bounds("new channel").is_none());
             assert!(harness.api.made_channels.lock().unwrap().is_empty());
+        }
+    }
+
+    mod codex_offer {
+        use super::*;
+        use crate::api::fake::codex_rule;
+
+        /// Pane `n`, where Codex runs.
+        fn codex(n: u32) -> Pane {
+            Pane {
+                agent: Some(Agent::Codex),
+                ..agent(n, "codex")
+            }
+        }
+
+        /// A canvas with `pane` in `#impl` as `role`, whose Codex has the rule once `added`.
+        fn open_in(
+            pane: Pane,
+            role: ChannelRole,
+            added: bool,
+            cx: &mut TestAppContext,
+        ) -> (Harness, &mut VisualTestContext) {
+            let channels = vec![channel(5, "impl", &[(1, role)])];
+            let nodes = vec![node(1, 100., 100.), hub(5, 600., 300.)];
+            let (harness, cx) = open_with(vec![pane], channels, nodes, cx);
+            read_rule(&harness, Some(codex_rule(added)), cx);
+            (harness, cx)
+        }
+
+        fn read_rule(harness: &Harness, rule: Option<CodexRule>, cx: &mut VisualTestContext) {
+            harness.act(|canvas, _, cx| canvas.set_codex_rule(rule.as_ref(), cx), cx);
+        }
+
+        fn shows(cx: &mut VisualTestContext) -> bool {
+            cx.debug_bounds("codex offer").is_some()
+        }
+
+        #[gpui::test]
+        fn should_show_while_codex_is_a_member_without_the_rule(cx: &mut TestAppContext) {
+            let (harness, cx) = open_in(codex(1), ChannelRole::Member, false, cx);
+            assert!(shows(cx));
+
+            click("codex offer allow", cx);
+            assert_eq!(harness.requests(), [CanvasRequest::AllowCodex]);
+            assert!(shows(cx), "until the rule is added");
+
+            read_rule(&harness, Some(codex_rule(true)), cx);
+            assert!(!shows(cx));
+        }
+
+        #[gpui::test]
+        fn should_show_for_codex_hosted_in_a_shell(cx: &mut TestAppContext) {
+            let hosted = Pane {
+                hosted_agent: Some(Agent::Codex),
+                ..shell_pane(1, id(WORKSPACE))
+            };
+            let (_harness, cx) = open_in(hosted, ChannelRole::Member, false, cx);
+
+            assert!(shows(cx));
+        }
+
+        #[gpui::test]
+        fn should_not_show_for_a_listener(cx: &mut TestAppContext) {
+            let (_harness, cx) = open_in(codex(1), ChannelRole::Listener, false, cx);
+
+            assert!(!shows(cx));
+        }
+
+        #[gpui::test]
+        fn should_not_show_for_another_agent(cx: &mut TestAppContext) {
+            let (_harness, cx) = open_in(agent(1, "claude"), ChannelRole::Member, false, cx);
+
+            assert!(!shows(cx));
+        }
+
+        #[gpui::test]
+        fn should_not_show_under_a_daemon_that_cant_say(cx: &mut TestAppContext) {
+            let (harness, cx) = open_in(codex(1), ChannelRole::Member, false, cx);
+
+            read_rule(&harness, None, cx);
+
+            assert!(!shows(cx));
+        }
+
+        #[gpui::test]
+        fn should_stay_away_once_told_not_now(cx: &mut TestAppContext) {
+            let (harness, cx) = open_in(codex(1), ChannelRole::Member, false, cx);
+
+            click("codex offer not now", cx);
+
+            assert!(!shows(cx));
+            assert_eq!(harness.requests(), []);
+            assert!(cx.update(|_, cx| gui_state::read(cx, |state| state.codex_offer_dismissed)));
+        }
+
+        #[gpui::test]
+        fn should_keep_clear_of_the_zoom_controls_and_the_minimap(cx: &mut TestAppContext) {
+            let (_harness, cx) = open_in(codex(1), ChannelRole::Member, false, cx);
+            for (width, shown) in [
+                (1200., true),
+                (744., true),
+                (743., true),
+                (536., true),
+                (535., false),
+            ] {
+                cx.simulate_resize(size(px(width), px(800.)));
+                settle(cx);
+
+                assert_eq!(shows(cx), shown, "{width}");
+                let Some(offer) = cx.debug_bounds("codex offer") else {
+                    continue;
+                };
+                assert!(offer.right() <= px(width) - space::S4, "{width}");
+                for other in ["zoom out", "minimap view"] {
+                    let other = cx.debug_bounds(other).expect("it shows");
+                    assert!(!offer.intersects(&other), "{width}: {offer:?} {other:?}");
+                }
+            }
         }
     }
 

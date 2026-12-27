@@ -6,6 +6,7 @@
 mod api;
 mod canvas;
 mod close_prs;
+mod codex_rule;
 mod connection;
 mod count;
 mod delete_channel;

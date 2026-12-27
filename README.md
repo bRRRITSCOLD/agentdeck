@@ -71,7 +71,7 @@ To let agents work together, put them in a channel: `agentdeck channel new impl 
 Each agent's own permissions still stand between it and a channel:
 
 - **Claude Code** asks before it first runs `agentdeck send`. To let it post without asking, add `"Bash(agentdeck send:*)"` to `permissions.allow` in `~/.claude/settings.json`.
-- **Codex** runs commands in a sandbox that can't reach `agentdeckd`, so its posts fail. To let them out, and nothing else, put this in `~/.codex/rules/agentdeck.rules` and start Codex again:
+- **Codex** runs commands in a sandbox that can't reach `agentdeckd`, so it asks before every post, and `codex exec`, which can't ask, fails to post. To let it post without asking, click **Always allow** when the canvas offers it, or run `agentdeck codex allow-send`. Both show you the change first, then add this line to `~/.codex/rules/agentdeck.rules`, which lets `agentdeck send` out of the sandbox and nothing else. You can also add it yourself. Restart any Codex that is running:
 
   ```python
   prefix_rule(pattern = ["agentdeck", "send"], decision = "allow")
