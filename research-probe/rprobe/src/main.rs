@@ -42,6 +42,25 @@ mod mac {
         }
     }
 
+    /// `struct proc_regionwithpathinfo`: the region at an address, and the file it maps.
+    #[repr(C)]
+    struct RegionPathInfo {
+        region: [u64; 12],
+        file: VnodeInfoPath,
+    }
+
+    impl PIDInfo for RegionPathInfo {
+        fn flavor() -> PidInfoFlavor {
+            PidInfoFlavor::RegionPathInfo
+        }
+    }
+
+    /// The running executable's inode and link count: `vst_nlink` and `vst_ino` of `vinfo_stat`.
+    fn libproc_text(pid: i32) -> Result<(u64, u64), String> {
+        let info = pidinfo::<RegionPathInfo>(pid, 0)?;
+        Ok((info.file.stat[1], info.file.stat[0] >> 48))
+    }
+
     fn libproc_cwd(pid: i32) -> Result<String, String> {
         let info = pidinfo::<VnodePathInfo>(pid, 0)?;
         let bytes: Vec<u8> = (info.cdir.path.iter().copied()).take_while(|b| *b != 0).collect();
@@ -53,6 +72,10 @@ mod mac {
             .with_cmd(UpdateKind::Always)
             .with_cwd(UpdateKind::Always)
             .with_exe(UpdateKind::Always)
+    }
+
+    fn new_system() -> System {
+        System::new().expect("sysinfo's System")
     }
 
     fn refresh(system: &mut System, pid: i32) {
@@ -77,7 +100,7 @@ mod mac {
     }
 
     fn facts(pid: i32) {
-        let mut system = System::new();
+        let mut system = new_system();
         refresh(&mut system, pid);
         print_sysinfo(&system, pid);
         println!("    libproc::name                {:?}", proc_pid::name(pid));
@@ -110,7 +133,7 @@ mod mac {
             Some("facts") => facts(pid),
             // One System kept over an `exec` in the same pid.
             Some("stale") => {
-                let mut system = System::new();
+                let mut system = new_system();
                 refresh(&mut system, pid);
                 print_sysinfo(&system, pid);
                 std::thread::sleep(Duration::from_secs(3));
@@ -120,6 +143,7 @@ mod mac {
             Some("bypath") => {
                 let found = pids_by_type_and_path(ProcFilter::ByProgramGroup { pgrpid: pid as u32 }, Path::new(&args[3]), false, false);
                 println!("    libproc::pids_by_type_and_path(group {pid}) = {found:?}");
+                println!("    libproc + own struct, text   (inode, links) = {:?}", libproc_text(pid));
             }
             // What `std::env::current_exe` says before and after the file is replaced.
             Some("self") => {
@@ -130,8 +154,8 @@ mod mac {
             }
             Some("host") => println!("    nix gethostname {:?}", nix::unistd::gethostname()),
             Some("cost") => {
-                time("sysinfo: new System, one pid", 200, || refresh(&mut System::new(), pid));
-                let mut kept = System::new();
+                time("sysinfo: new System, one pid", 200, || refresh(&mut new_system(), pid));
+                let mut kept = new_system();
                 time("sysinfo: kept System, one pid", 500, || refresh(&mut kept, pid));
                 time("libproc::name", 2000, || drop(proc_pid::name(pid)));
                 time("libproc::pidpath", 2000, || drop(proc_pid::pidpath(pid)));

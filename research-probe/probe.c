@@ -313,6 +313,8 @@ int main(int argc, char **argv) {
     if (sysctl(mib, 4, NULL, &size, NULL, 0) != 0) why("sysctl KERN_PROC_SESSION");
     else printf("    sysctl KERN_PROC_SESSION: %zu bytes\n", size);
   } else if (!strcmp(cmd, "setsid")) {
+    // A group's leader can't call setsid(2), and job control makes this one.
+    if (getpgrp() == getpid() && fork() != 0) return 0;
     if (setsid() < 0) why("setsid");
     printf("CHILD %d\n", getpid());
     sleep(pid ? pid : 30);

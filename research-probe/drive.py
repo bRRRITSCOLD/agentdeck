@@ -178,12 +178,12 @@ def foreground():
     drain(fd, 1)
     note(f"after ctrl-c: {os.tcgetpgrp(fd)}")
     copied = copy(f"{ROOT}/f/second-program")
-    if RPROBE:
-        sys.stdout.flush()
-        watcher = subprocess.Popen([RPROBE, "stale", str(pid)])
-        time.sleep(1)
-        type_in(fd, f"exec {copied} sleep 20\r")
-        drain(fd, 1)
+    sys.stdout.flush()
+    watcher = subprocess.Popen([RPROBE, "stale", str(pid)]) if RPROBE else None
+    time.sleep(1)
+    type_in(fd, f"exec {copied} sleep 20\r")
+    drain(fd, 1)
+    if watcher:
         watcher.wait()
     note("the kernel's view after `exec`")
     probe("info", pid)
@@ -216,9 +216,10 @@ def folders():
 def replaced():
     head("4. EXECUTABLE replaced, removed or moved while it runs")
 
-    def case(label, change):
+    def case(label, change, before=lambda path: None):
         folder = f"{ROOT}/x/{re.sub('[^a-z]', '-', label)}"
         path = copy(f"{folder}/agentdeckd")
+        before(path)
         child = subprocess.Popen([path, "sleep", "40"], process_group=0)
         time.sleep(0.5)
         note(f"{label}: before")
@@ -243,6 +244,12 @@ def replaced():
     case("renamed over", renamed_over)
     case("removed then copied as cargo does", removed_and_copied)
     case("moved away", lambda path: os.rename(path, path + ".old"))
+
+    def linked(path):
+        os.makedirs(os.path.dirname(path) + "/deps")
+        os.link(path, os.path.dirname(path) + "/deps/agentdeckd-0123456789abcdef")
+
+    case("hard linked as cargo does, then removed and copied", removed_and_copied, linked)
     if RPROBE:
         note("std::env::current_exe of a program started through a symlink, whose file is then removed")
         os.makedirs(f"{ROOT}/x/self")
@@ -354,7 +361,32 @@ def exits():
                 probe("fds", child)
                 probe("info", child)
                 os.kill(child, signal.SIGKILL)
+        try:
+            print(f"    tcgetpgrp(master) afterwards: {os.tcgetpgrp(fd)}")
+        except OSError as err:
+            print(f"    tcgetpgrp(master) afterwards: {err}")
         os.close(fd)
+    for label, end_it in [
+        ("`exit`, twice, typed in an interactive zsh with a background job", lambda pid, fd: type_in(fd, "exit\rexit\r")),
+        ("SIGHUP to an interactive zsh with a background job", lambda pid, fd: os.kill(pid, signal.SIGHUP)),
+        ("SIGKILL to an interactive zsh with a background job", lambda pid, fd: os.kill(pid, signal.SIGKILL)),
+    ]:
+        note(label)
+        pid, fd = spawn("/bin/zsh", ["zsh", "-f", "-i"])
+        drain(fd, 1)
+        type_in(fd, f"{PROBE} sleep 35 &\r")
+        drain(fd, 1)
+        jobs = subprocess.run(["pgrep", "-f", f"{PROBE} sleep 35"], capture_output=True, text=True).stdout.split()
+        end_it(pid, fd)
+        _, end = drain(fd, 2)
+        if os.waitpid(pid, os.WNOHANG)[0] != pid:
+            print("    the shell is still running: killing it")
+            os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
+        time.sleep(0.3)
+        print(f"    PTY end: {end}; job {jobs} alive: {[alive(int(job)) for job in jobs]}")
+        os.close(fd)
+        subprocess.run(["pkill", "-9", "-f", f"{PROBE} sleep 35"], check=False)
     note("output nobody reads: does the leader finish exiting?")
     pid, fd = spawn("/bin/bash", ["bash", "-c", "head -c 3000 /dev/zero | tr '\\0' x; exit 0"])
     time.sleep(3)
@@ -374,7 +406,7 @@ def osc7():
         for path, argv in shells:
             pid, fd = spawn(path, argv, env)
             out, _ = drain(fd, 1.5)
-            type_in(fd, "cd /private/tmp\r")
+            type_in(fd, "cd /tmp\r")
             more, _ = drain(fd, 1)
             type_in(fd, "echo NAME=$HOST$HOSTNAME\r")
             named, _ = drain(fd, 0.7)
