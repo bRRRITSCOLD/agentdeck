@@ -152,6 +152,11 @@ impl Connection {
         (self.daemon.as_ref()).is_some_and(DaemonInfo::marks_orchestrators)
     }
 
+    /// Whether the daemon reached can pause a channel when the user asks (spec §14).
+    pub fn pauses_channels(&self) -> bool {
+        (self.daemon.as_ref()).is_some_and(DaemonInfo::pauses_channels)
+    }
+
     /// A channel number no attachment on this socket has used yet.
     pub fn open_channel(&mut self) -> StreamId {
         self.last_channel += 1;

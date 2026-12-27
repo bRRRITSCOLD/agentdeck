@@ -78,8 +78,11 @@ pub mod types {
         pub members: ::std::vec::Vec<ChannelMember>,
         ///Its name, without a `#`, unique in its Workspace.
         pub name: ::std::string::String,
-        ///Whether it paused itself after as many of them as `channels.pause_after` says (spec §14): it holds the agents' posts until the user resumes it or posts.
+        ///Whether it is paused (spec §14): it holds the agents' posts until the user resumes it or posts. It pauses itself after as many of them in a row as `channels.pause_after` says.
         pub paused: bool,
+        ///Whether it is paused because the user asked, and not after that many posts; false from a daemon before `API_VERSION` 40.
+        #[serde(default)]
+        pub paused_by_user: bool,
         ///The Workspace it belongs to.
         pub workspace_id: agentdeck_core::WorkspaceId,
     }
@@ -1613,6 +1616,7 @@ pub mod types {
                 ::std::result::Result<::std::vec::Vec<super::ChannelMember>, ::std::string::String>,
             name: ::std::result::Result<::std::string::String, ::std::string::String>,
             paused: ::std::result::Result<bool, ::std::string::String>,
+            paused_by_user: ::std::result::Result<bool, ::std::string::String>,
             workspace_id: ::std::result::Result<agentdeck_core::WorkspaceId, ::std::string::String>,
         }
         impl ::std::default::Default for Channel {
@@ -1626,6 +1630,7 @@ pub mod types {
                     members: Err("no value supplied for members".to_string()),
                     name: Err("no value supplied for name".to_string()),
                     paused: Err("no value supplied for paused".to_string()),
+                    paused_by_user: Ok(Default::default()),
                     workspace_id: Err("no value supplied for workspace_id".to_string()),
                 }
             }
@@ -1711,6 +1716,16 @@ pub mod types {
                     .map_err(|e| format!("error converting supplied value for paused: {e}"));
                 self
             }
+            pub fn paused_by_user<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<bool>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.paused_by_user = value.try_into().map_err(|e| {
+                    format!("error converting supplied value for paused_by_user: {e}")
+                });
+                self
+            }
             pub fn workspace_id<T>(mut self, value: T) -> Self
             where
                 T: ::std::convert::TryInto<agentdeck_core::WorkspaceId>,
@@ -1736,6 +1751,7 @@ pub mod types {
                     members: value.members?,
                     name: value.name?,
                     paused: value.paused?,
+                    paused_by_user: value.paused_by_user?,
                     workspace_id: value.workspace_id?,
                 })
             }
@@ -1751,6 +1767,7 @@ pub mod types {
                     members: Ok(value.members),
                     name: Ok(value.name),
                     paused: Ok(value.paused),
+                    paused_by_user: Ok(value.paused_by_user),
                     workspace_id: Ok(value.workspace_id),
                 }
             }
@@ -5766,6 +5783,23 @@ impl Client {
     pub fn channel_post(&self) -> builder::ChannelPost<'_> {
         builder::ChannelPost::new(self)
     }
+    ///Pauses a channel for the user: agents can still post, and it holds those posts until the user
+    ///
+    ///resumes it or posts. What was posted before still goes out. Changes nothing when it is paused already. 409 `archived` when its Workspace is.
+    ///
+    ///Sends a `POST` request to `/v1/channels/{id}/pause`
+    ///
+    ///Arguments:
+    ///- `id`: The entity's id.
+    ///```ignore
+    ///let response = client.channel_pause()
+    ///    .id(id)
+    ///    .send()
+    ///    .await;
+    ///```
+    pub fn channel_pause(&self) -> builder::ChannelPause<'_> {
+        builder::ChannelPause::new(self)
+    }
     ///Resumes a paused channel: the posts it holds go to its members, and its count of agent posts
     ///
     ///starts again. Changes nothing when it isn't paused. 409 `archived` when its Workspace is.
@@ -7190,6 +7224,73 @@ pub mod builder {
             let response = result?;
             match response.status().as_u16() {
                 201u16 => ResponseValue::from_response(response).await,
+                400u16..=499u16 => Err(Error::ErrorResponse(
+                    ResponseValue::from_response(response).await?,
+                )),
+                500u16..=599u16 => Err(Error::ErrorResponse(
+                    ResponseValue::from_response(response).await?,
+                )),
+                _ => Err(Error::UnexpectedResponse(response)),
+            }
+        }
+    }
+    ///Builder for [`Client::channel_pause`]
+    ///
+    ///[`Client::channel_pause`]: super::Client::channel_pause
+    #[derive(Debug, Clone)]
+    pub struct ChannelPause<'a> {
+        client: &'a super::Client,
+        id: Result<agentdeck_core::ChannelId, String>,
+    }
+    impl<'a> ChannelPause<'a> {
+        pub fn new(client: &'a super::Client) -> Self {
+            Self {
+                client: client,
+                id: Err("id was not initialized".to_string()),
+            }
+        }
+        pub fn id<V>(mut self, value: V) -> Self
+        where
+            V: std::convert::TryInto<agentdeck_core::ChannelId>,
+        {
+            self.id = value.try_into().map_err(|_| {
+                "conversion to `agentdeck_core :: ChannelId` for id failed".to_string()
+            });
+            self
+        }
+        ///Sends a `POST` request to `/v1/channels/{id}/pause`
+        pub async fn send(self) -> Result<ResponseValue<types::Channel>, Error<types::Error>> {
+            let Self { client, id } = self;
+            let id = id.map_err(Error::InvalidRequest)?;
+            let url = format!(
+                "{}/v1/channels/{}/pause",
+                client.baseurl,
+                encode_path(&id.to_string()),
+            );
+            let mut header_map = ::reqwest::header::HeaderMap::with_capacity(1usize);
+            header_map.append(
+                ::reqwest::header::HeaderName::from_static("api-version"),
+                ::reqwest::header::HeaderValue::from_static(super::Client::api_version()),
+            );
+            #[allow(unused_mut)]
+            let mut request = client
+                .client
+                .post(url)
+                .header(
+                    ::reqwest::header::ACCEPT,
+                    ::reqwest::header::HeaderValue::from_static("application/json"),
+                )
+                .headers(header_map)
+                .build()?;
+            let info = OperationInfo {
+                operation_id: "channel_pause",
+            };
+            client.pre(&mut request, &info).await?;
+            let result = client.exec(request, &info).await;
+            client.post(&result, &info).await?;
+            let response = result?;
+            match response.status().as_u16() {
+                200u16 => ResponseValue::from_response(response).await,
                 400u16..=499u16 => Err(Error::ErrorResponse(
                     ResponseValue::from_response(response).await?,
                 )),

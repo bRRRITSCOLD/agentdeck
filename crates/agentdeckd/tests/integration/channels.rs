@@ -1337,6 +1337,105 @@ mod pause {
     }
 
     #[tokio::test]
+    async fn should_hold_what_agents_post_once_the_user_paused_it_until_resumed() {
+        let daemon = TestDaemon::start().await;
+        let client = &daemon.client;
+        let place = Place::new(&daemon).await;
+        let (channel, [claude, codex]) = answering(&daemon, &place, 3, 20).await;
+        let mut ws = Ws::connect(&daemon).await;
+
+        let paused = answer(client.channel_pause().id(channel).send().await).expect("pause");
+
+        assert_eq!(
+            (paused.paused, paused.paused_by_user, paused.held),
+            (true, true, 0)
+        );
+        channel_changed(&mut ws, channel).await;
+        let next = posted(client, channel, Some(claude), "post 4").await;
+        assert!(next.expect("post").held);
+        assert_eq!(get(client, channel).await.held, 1);
+        has_received(&daemon, codex, &named([1, 3].into_iter())).await;
+        nothing_sent(&daemon, codex).await;
+
+        let resumed = answer(client.channel_resume().id(channel).send().await).expect("resume");
+
+        assert_eq!(
+            (resumed.paused, resumed.paused_by_user, resumed.held),
+            (false, false, 0)
+        );
+        let mut all = named([1, 3].into_iter());
+        all.push("post 4".into());
+        has_received(&daemon, codex, &all).await;
+    }
+
+    #[tokio::test]
+    async fn should_be_paused_by_the_user_before_anything_is_posted() {
+        let daemon = TestDaemon::start().await;
+        let client = &daemon.client;
+        let place = Place::new(&daemon).await;
+        let (channel, [claude, _]) = answering(&daemon, &place, 0, 20).await;
+
+        answer(client.channel_pause().id(channel).send().await).expect("pause");
+
+        let first = posted(client, channel, Some(claude), "post 1").await;
+        assert!(first.expect("post").held);
+        let now = get(client, channel).await;
+        assert_eq!((now.paused, now.held), (true, 1));
+    }
+
+    #[tokio::test]
+    async fn should_resume_what_the_user_paused_at_a_post_from_the_user() {
+        let daemon = TestDaemon::start().await;
+        let client = &daemon.client;
+        let place = Place::new(&daemon).await;
+        let (channel, _) = answering(&daemon, &place, 1, 20).await;
+        answer(client.channel_pause().id(channel).send().await).expect("pause");
+
+        let go = posted(client, channel, None, "do this instead").await;
+
+        assert!(!go.expect("post").held);
+        let now = get(client, channel).await;
+        assert_eq!((now.paused, now.paused_by_user), (false, false));
+    }
+
+    #[tokio::test]
+    async fn should_leave_a_channel_that_paused_itself_as_it_is_when_the_user_pauses_it_200() {
+        let daemon = TestDaemon::start().await;
+        let client = &daemon.client;
+        let place = Place::new(&daemon).await;
+        pause_after(&daemon, 2).await;
+        let (channel, _) = answering(&daemon, &place, 3, 2).await;
+
+        let paused = answer(client.channel_pause().id(channel).send().await).expect("pause");
+
+        assert_eq!(
+            (paused.paused, paused.paused_by_user, paused.held),
+            (true, false, 1)
+        );
+    }
+
+    #[tokio::test]
+    async fn should_not_pause_in_an_archived_workspace_409() {
+        let daemon = TestDaemon::start().await;
+        let client = &daemon.client;
+        let place = Place::new(&daemon).await;
+        let channel = make(client, place.workspace.id, "impl", &[]).await;
+        let archived = client
+            .workspace_archive()
+            .id(place.workspace.id)
+            .send()
+            .await;
+        archived.expect("archive");
+
+        let refused = answer(client.channel_pause().id(channel.id).send().await);
+
+        assert_eq!(
+            refused.map(|channel| channel.name),
+            Err((409, Some("archived".to_owned())))
+        );
+    }
+
+    #[tokio::test]
     async fn should_change_nothing_when_a_channel_that_is_not_paused_is_resumed_200() {
         let daemon = TestDaemon::start().await;
         let client = &daemon.client;

@@ -144,6 +144,34 @@ mod send {
     }
 
     #[test]
+    fn should_be_held_once_the_user_pauses_the_channel_which_an_agent_cannot() {
+        let env = TestEnv::new();
+        let web = web(&env);
+        let pane = launch(&env);
+        printed(inside(&env, &web, &pane, &["channel", "new", "impl"]));
+        printed(inside(&env, &web, &pane, &["channel", "join", "impl"]));
+
+        let refused = inside(&env, &web, &pane, &["channel", "pause", "impl"]);
+        assert!(!refused.success);
+        assert_eq!(
+            refused.stderr,
+            "agentdeck: only the user can pause a channel\n"
+        );
+        let pause = ["channel", "pause", "impl", "--ws", "web"];
+        assert_eq!(env.ok(&pause), "paused #impl\n");
+        assert_eq!(env.ok(&pause), "#impl is already paused\n");
+
+        let held = inside(&env, &web, &pane, &["send", "impl", "hi"]);
+
+        assert_eq!(
+            printed(held),
+            "held: #impl is paused until the user resumes it\n"
+        );
+        let listed = env.ok(&["channel", "ls"]);
+        assert!(listed.contains("#impl (paused, 1 held)"), "{listed}");
+    }
+
+    #[test]
     fn should_ask_for_a_workspace_when_a_name_has_none() {
         let env = TestEnv::new();
         web(&env);

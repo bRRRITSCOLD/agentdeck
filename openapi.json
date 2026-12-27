@@ -162,7 +162,12 @@
             "type": "string"
           },
           "paused": {
-            "description": "Whether it paused itself after as many of them as `channels.pause_after` says (spec §14): it holds the agents' posts until the user resumes it or posts.",
+            "description": "Whether it is paused (spec §14): it holds the agents' posts until the user resumes it or posts. It pauses itself after as many of them in a row as `channels.pause_after` says.",
+            "type": "boolean"
+          },
+          "paused_by_user": {
+            "default": false,
+            "description": "Whether it is paused because the user asked, and not after that many posts; false from a daemon before `API_VERSION` 40.",
             "type": "boolean"
           },
           "workspace_id": {
@@ -2381,6 +2386,42 @@
           }
         },
         "summary": "Posts to a channel, as the agent in `pane`, or as the user without one. The post is stored"
+      }
+    },
+    "/v1/channels/{id}/pause": {
+      "post": {
+        "description": "resumes it or posts. What was posted before still goes out. Changes nothing when it is paused already. 409 `archived` when its Workspace is.",
+        "operationId": "channel_pause",
+        "parameters": [
+          {
+            "description": "The entity's id.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ChannelId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Channel"
+                }
+              }
+            },
+            "description": "successful operation"
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Pauses a channel for the user: agents can still post, and it holds those posts until the user"
       }
     },
     "/v1/channels/{id}/resume": {

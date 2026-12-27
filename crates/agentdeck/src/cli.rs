@@ -247,6 +247,11 @@ pub enum ChannelCommand {
         #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
         limit: Option<u32>,
     },
+    /// Pause a channel, holding what agents post until you resume it. For you, not for an agent.
+    Pause {
+        #[command(flatten)]
+        at: ChannelAt,
+    },
     /// Resume a paused channel, sending what it held. For you, not for an agent.
     Resume {
         #[command(flatten)]

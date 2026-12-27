@@ -141,6 +141,8 @@ Migration `0004` adds the agents' names, `channels`, `channel_members` and `mess
 
 Every pane in a response (`POST` and `GET` on `/v1/panes`) carries `hosted_agent`: `claude` or `codex` while a shell pane hosts that agent (§3, §7), else null. It came with `API_VERSION` 6. Every pane also carries `folder`, its current folder (§3, §6), an absolute path; it came with `API_VERSION` 18. And every pane carries `last_hosted`, the agent a shell pane hosted last once it left (§3, §7): `{ agent, session_id, left_at }`, `agent` `claude` or `codex`, `session_id` its session (a UUID) or null when none was found, `left_at` when it left (RFC 3339), which tells one exit from the next; null otherwise. It came with `API_VERSION` 30. `last_hosted` also carries `folder`, the folder the agent ran in (its working directory when it started being hosted, §7), an absolute path, or null when not known; it came with `API_VERSION` 32. Every pane also carries `name`, its agent's name (§14), null for a shell that never ran an agent; it came with `API_VERSION` 34.
 
+`API_VERSION` 40 added pausing a channel by hand (§14, #517): `POST /v1/channels/{id}/pause` and a channel's `paused_by_user`. An older daemon answers the route with its code-less 404, so the GUI offers no Pause channel (§15), and its channels have no `paused_by_user`, which a client reads as false; an older client ignores the field, so it says, and notifies, that a channel the user paused did it after its agent posts.
+
 `API_VERSION` 39 added the Codex rule (§14, #512): `GET` and `PUT /v1/codex/rule`, and the `codex_rule` change event (§5). An older daemon answers both with its code-less 404, which a client reads as no rule to offer, so the GUI offers none (§15); an older client skips the event.
 
 `API_VERSION` 38 added orchestrators (§16, #487): the pane's `orchestrator`, and `orchestrator` beside `name` on `PATCH /v1/panes/{id}`, either of which may now be left out. An older daemon's panes have no `orchestrator`, which a client reads as false, and it refuses a PATCH without a `name`; an older client ignores the field.
@@ -607,7 +609,7 @@ Built on `brrritscold-core-gpui` (`init`, `Root`, theme preference, toasts). Scr
   - **Panes:** an agent pane (not a shell, unless it hosts an agent) turning `blocked` or `done` while the user can't see it: its tab isn't the one shown, its workspace isn't or shows another side, or the window isn't focused. Title "<Agent> is blocked" / "<Agent> is done", <Agent> being the agent's name as New agent lists it, "Claude Code" or "Codex" ("Agent" for any other), as in every GUI title and toast that names one ("Couldn't restart Claude Code"); body "<tab title> · <workspace>". Once per state change, not again while the state holds.
     - **Reattach:** attaching resizes a pane to its view, and an agent redraws on a resize, so a done Claude Code can read working, then done again. For 10 s after a pane attaches (`attached`, §5), it turning back to the state it held then (`blocked` or `done`) notifies nothing: the user heard about that state already, from this GUI or the one before a restart. Another state notifies as usual, and so does the same state after the 10 s.
   - **PRs:** only Pull requests you authored alert: the PR's `author` is the login PR sync runs as (`synced_as`, §8), matched ignoring case; none alerts before a sync has run as a login. Review requests and assignments never alert, since GitHub already notifies them. The triggers: its checks turning `failure`, or its review turning `approved` or `changes_requested`. Title "Checks failed" / "Changes requested" / "Approved"; body "<owner/name> #<n> · <title>". **One alert per PR**, tagged by the PR: when several triggers fire at once the first of that order is the title, and a change in a later read replaces the PR's alert. Changes are held while a PR sync runs and shown when it ends, one per PR, the latest; more than 3 PRs changed in one sync make one "N PRs changed" whose body lists their "<owner/name> #<n>". None notifies while the user can see what it is about (Withdrawn, above): the Pull requests view.
-  - **Channels:** a channel pausing itself (§14, The pause) alerts once per pause: "#impl is paused" / "20 agent posts in a row · <workspace>", with the count it paused at.
+  - **Channels:** a channel pausing itself (§14, The pause) alerts once per pause: "#impl is paused" / "20 agent posts in a row · <workspace>", with the count it paused at. One the user pauses alerts nothing.
   - Only changes between two reads count: what the GUI first reads after connecting (a pane already blocked, a check already failing) notifies nothing. A read after `resync` (§5) compares with what the GUI had, so it notifies as any other read does.
   - **Log:** each notification shown is logged at info with its tag (`pane:<id>`, `channel:<id>`, `pr:<Repository id>#<number>`, `prs`) and title; one left out because what it is about is in view, one left out after a reattach, and one withdrawn, at debug.
   - **Muted:** a Muted workspace's panes and channels never notify. A PR alert is muted only when every unarchived Workspace linking its Repository is Muted (`GET /v1/repositories`, §4, read with the sidebar's other reads): Archived Workspaces drop out of the rule, so a Repository linked nowhere, or only by Archived Workspaces, is Not in a workspace and its PRs always alert. Only Workspaces are Muted, never a Repository or a single PR.
@@ -690,6 +692,12 @@ CREATE INDEX messages_by_channel ON messages (channel_id, id);
 CREATE INDEX messages_by_pane ON messages (pane_id);
 ```
 
+A later one, for pausing by hand (The pause, below), adds:
+
+```sql
+ALTER TABLE channels ADD COLUMN paused_by_user INTEGER NOT NULL DEFAULT 0; -- the user paused it, not its agent posts
+```
+
 - **Members** are panes, not agents: a pane in the channel's Workspace that runs an agent, has an exited one, or hosts one as it joins. Joining a shell that hosts none is `no_agent`. A pane can be in any number of channels.
 - **History** is kept until the channel or its Workspace is deleted. Renaming or closing a pane leaves the author's name on what it posted.
 
@@ -767,8 +775,9 @@ Two agents that answer each other would never stop, so a channel pauses itself:
 - Each agent post adds one to the channel's `agent_posts`. A post from the user sets it back to 0.
 - The agent post that brings the count to the setting `channels.pause_after` (§2), **the 20th in a row** by default, is still delivered, and the channel is **paused** after it (`paused_after` is that post).
 - While paused, agents can still post. Those posts are stored and **held**: no member gets them.
-- **Resuming** sets the count to 0 and releases the held posts, in order. The user resumes it from the canvas or with `channel resume`. **A post from the user resumes it too**, and comes after the held ones.
-- The GUI raises one notification per pause (§11 Notifications), tagged `channel:<id>`: "#impl is paused" / "20 agent posts in a row · <workspace>" ("1 agent post" at 1). A click opens the Workspace on its Canvas side, with the hub selected and in view (§15). As with panes, a Muted Workspace's channels notify nothing, nor does a pause while that Workspace's canvas shows in a focused window; behind Focus (§15) it does.
+- **The user can pause it too**, from the canvas (§15) or with `channel pause`, to stop its agents before they go further. It pauses at once, after its newest post: what was posted before still reaches its members, and what agents post from then on is held. It works with the setting off, and changes nothing in a channel that is paused already. `paused_by_user` says which of the two it was, and is false again once the channel resumes.
+- **Resuming**, the same for both, sets the count to 0 and releases the held posts, in order. The user resumes it from the canvas or with `channel resume`. **A post from the user resumes it too**, and comes after the held ones.
+- The GUI raises one notification each time a channel pauses itself (§11 Notifications), and none when the user pauses it, tagged `channel:<id>`: "#impl is paused" / "20 agent posts in a row · <workspace>" ("1 agent post" at 1). A click opens the Workspace on its Canvas side, with the hub selected and in view (§15). As with panes, a Muted Workspace's channels notify nothing, nor does a pause while that Workspace's canvas shows in a focused window; behind Focus (§15) it does.
 - **The setting** is one count for every channel, `0` for never pausing. A change applies from the next agent post: with the count already at or over it, that post pauses the channel. Raising it or turning it off doesn't resume a paused channel, so nothing held goes out until you resume it. With it off, agents that answer each other go on until you stop them.
 - What says why a channel is paused counts the posts that paused it, those held left out, since the setting may have been another then.
 
@@ -776,18 +785,19 @@ Two agents that answer each other would never stop, so a channel pauses itself:
 
 | Method and path | Purpose |
 |---|---|
-| `GET /v1/channels?workspace=` | every channel, or one Workspace's, by Workspace (oldest first), then name. A `Channel` is `{ id, workspace_id, name, members: [{ pane, name, role }], agent_posts, paused, held, last_post_at, created_at }`: members by when they joined, `held` how many posts wait for a resume |
+| `GET /v1/channels?workspace=` | every channel, or one Workspace's, by Workspace (oldest first), then name. A `Channel` is `{ id, workspace_id, name, members: [{ pane, name, role }], agent_posts, paused, paused_by_user, held, last_post_at, created_at }`: members by when they joined, `paused_by_user` whether the user paused it rather than its agent posts, `held` how many posts wait for a resume |
 | `POST /v1/workspaces/{id}/channels` | make one: `{ name, members?: [{ pane, role? }] }`, all or nothing. `role` is `member` by default |
 | `GET /v1/channels/{id}`, `PATCH`, `DELETE` | read; rename (`{ name }`), later posts being typed under the new name; delete with its history |
 | `PUT /v1/channels/{id}/members/{pane}`, `DELETE` | join, or change role: `{ role }`. DELETE leaves: 204, `not_found` when it isn't in it |
 | `POST /v1/channels/{id}/messages` | post: `{ text, pane? }`, `pane` the posting agent's, absent for the user. Answers `{ message, held }`, `held` true while the channel was already paused |
 | `GET /v1/channels/{id}/messages?before=&limit=` | the newest `limit` messages (50 by default, 200 at most: a higher one reads as 200), older than the message `before` when given, oldest first. A `Message` is `{ id, channel_id, pane, author, text, created_at }` |
+| `POST /v1/channels/{id}/pause` | pause it for the user; changes nothing when it is paused already |
 | `POST /v1/channels/{id}/resume` | resume it; changes nothing when it isn't paused |
 | `PATCH /v1/panes/{id}` | `{ name }`: rename its agent. Every pane in a response carries `name` |
 
 - **Errors:** `name_taken` 409 (a channel's or an agent's name already used in the Workspace), `not_member` 409, `listen_only` 409, `archived` 409, `invalid_message` 400, and the existing `invalid_name` 400, `no_agent` 409, `not_found` 404 and `unknown_pane` 400 (a pane that isn't there or is in another Workspace).
 - **Event:** `changed` with entity `channel` and its id means `GET /v1/channels/{id}`, after it is made, renamed or deleted, a member joins, leaves (its pane or its tab closing included) or is renamed, a post, a pause or a resume. Deliveries send none, and neither does a Workspace's deletion for the channels that go with it: its own `changed` says so. An older client skips it.
-- **`API_VERSION`:** 34 for the tables, names and routes; 35 for delivery and the pause: `agent_posts`, `paused` and `held` in a `Channel`, `held` in a post's answer, and `resume`. An older daemon answers the routes with its code-less 404.
+- **`API_VERSION`:** 34 for the tables, names and routes; 35 for delivery and the pause: `agent_posts`, `paused` and `held` in a `Channel`, `held` in a post's answer, and `resume`; 40 for `pause` and `paused_by_user`. An older daemon answers the routes with its code-less 404.
 
 ### CLI
 
@@ -795,24 +805,24 @@ Two agents that answer each other would never stop, so a channel pauses itself:
 agentdeck send <channel> <text> [--ws WS]
 agentdeck channel ls [--ws WS] | new <name> [--ws WS] | rename <channel> <new-name> [--ws WS] | rm <channel> [--ws WS]
 agentdeck channel join <channel> [<pane>] [--listen] [--ws WS] | leave <channel> [<pane>] [--ws WS]
-agentdeck channel log <channel> [--limit N] [--ws WS] | resume <channel> [--ws WS]
+agentdeck channel log <channel> [--limit N] [--ws WS] | pause <channel> [--ws WS] | resume <channel> [--ws WS]
 ```
 
 - A `<channel>` is its name, with or without a `#`, or its id. A name belongs to a Workspace: `--ws`, else `$AGENTDECK_WORKSPACE`, so inside a Pane `agentdeck send impl "…"` is enough. With neither, a name is a usage error that asks for `--ws`; `channel ls` lists every Workspace's. These are the only commands that default from a Pane's environment (§10), since an agent's channels are its own Workspace's.
 - **Who posts:** the agent of `$AGENTDECK_PANE` when that pane runs or hosts one, else the user. So a post typed at a plain shell inside a Pane is the user's.
 - `send` prints `posted to #impl`, or `held: #impl is paused until the user resumes it`. Both exit 0: the post is stored.
 - `join` and `leave` take a pane's id, short or whole, or an agent's name in that Workspace, and default to `$AGENTDECK_PANE`. An agent can join and leave on its own.
-- `resume` run by an agent is refused (`agentdeck: only the user can resume a paused channel`).
+- `pause` and `resume` run by an agent are refused (`agentdeck: only the user can pause a channel`, `agentdeck: only the user can resume a paused channel`).
 - `channel ls` prints `CHANNEL  WORKSPACE  MEMBERS`: the name, marked `(paused, N held)` while it is; the slug; the members' names, a listener's marked `(listening)`, or `-`.
 - `channel log` prints the newest 50 posts, or `--limit`'s, a post per line, oldest first: `2026-12-25 10:04  lead: Ready`, its local time, its author, its text. A longer post's further lines are indented 4 spaces; "no posts" when there are none.
-- `new`, `rename`, `rm`, `join` and `leave` print what they did: `made #impl`, `renamed #impl to #build`, `deleted #impl`, `lead joined #impl` (then `, listening`), `lead left #impl`. `resume` prints `resumed #impl`, or `#impl isn't paused`.
+- `new`, `rename`, `rm`, `join` and `leave` print what they did: `made #impl`, `renamed #impl to #build`, `deleted #impl`, `lead joined #impl` (then `, listening`), `lead left #impl`. `pause` prints `paused #impl`, or `#impl is already paused`; `resume` prints `resumed #impl`, or `#impl isn't paused`.
 - `codex allow-send` adds the rule that lets Codex post without asking (above). It shows the file and the line, then asks `[y/N]` on stderr; `--yes` skips the question, which without a terminal it needs. Any answer but `y` prints `Changed nothing`. It prints `added the rule to <file>` and `Restart any Codex that is running`, or `Codex already posts without asking`. Run by an agent it is refused (`agentdeck: only the user can let Codex post without asking`), `--yes` or not.
 - `--json` prints the API's own objects, as elsewhere; `rm` prints `{id, deleted}` and `leave` `{channel_id, pane, left}`.
 
 ### Testing
 
 - **unit:** which posts wait for a member and when it is ready; how a message is put together and cut, and its hint in each case; the count and the pause; default names; names' and posts' checks.
-- **integration (daemon):** stub agents. Posts reach every other member in order, never the poster; none is typed while an agent is blocked or the user has unsent text; two stubs that answer each other stop at 20, at another count the setting gives, and never with it off; held posts arrive after a resume; each row of the waiting posts table, a daemon restart included; the hint a member and a listener get; the brief at each start of `claude`, and none for `codex`; the migration over a v1 database; the Codex rule added once, in `$CODEX_HOME` when it is set, and why it couldn't be.
+- **integration (daemon):** stub agents. Posts reach every other member in order, never the poster; none is typed while an agent is blocked or the user has unsent text; two stubs that answer each other stop at 20, at another count the setting gives, and never with it off; held posts arrive after a resume; the user pauses one, before anything is posted too, and what agents post then waits; each row of the waiting posts table, a daemon restart included; the hint a member and a listener get; the brief at each start of `claude`, and none for `codex`; the migration over a v1 database; the Codex rule added once, in `$CODEX_HOME` when it is set, and why it couldn't be.
 - **integration (CLI):** `send` from a pane, from a listener, from outside, and to a paused channel; `codex allow-send` on a terminal, without one, and run by an agent.
 
 ## 15. Canvas (v1.1)
@@ -889,7 +899,7 @@ CREATE TABLE canvas_nodes (          -- where the user, or the GUI for them, put
 
 - Each card has a port on its left and right edge. Dragging from one draws a dashed edge, over any card it crosses; dropping it on a hub joins as a member, or as a listener with Alt held, which the hub's tooltip says ("Join #review as member"). A drop changes the role of an agent already in the channel; one that would change nothing says "Already in #review as member". Dropping it on empty canvas opens **New channel** there, that agent its first member. Escape, or a drop on a card or off the canvas, cancels.
 - **+ Channel** opens the same form with nobody in it: a Name, "Agents post with agentdeck send <name>" and, when dragged from an agent, Member or Listener. A refused name shows under the field. Enter makes the channel; Escape, Cancel or a press outside closes the form. While it is open from a drop, the hub it would make shows there under it, joined by the dashed edge. The channel made is selected: where the edge was dropped, or in the free spot nearest the middle of the view.
-- A hub's menu, from a right-click or the channel panel's `…`, holds **Rename channel** and **Delete channel**, which asks first, since its history goes.
+- A hub's menu, from a right-click or the channel panel's `…`, holds **Rename channel**, **Pause channel** and **Delete channel**, which asks first, since its history goes. Pause channel pauses it at once (§14), without asking, as Resume undoes it. While the channel is paused, whoever paused it, **Resume channel** takes its place. A daemon before `API_VERSION` 40 can't pause one, so the menu leaves Pause channel out.
 - A **paused** hub has a `warning` ring and, hung below it so its size and edges stay as they were, "Paused · 3 held" ("Paused" with none held) and a **Resume** button, which keep their normal size however small the hub draws, so a channel can always be resumed. The pause's notification (§14) opens the Canvas with that hub selected, so the channel panel shows what led to it.
 - **+ Agent** opens the New agent dialog (§11). The agent gets a tab as ever, and the Canvas stays up with its card selected.
 
@@ -910,7 +920,7 @@ Penpot "Canvas" → "Canvas — Codex offer".
 - With one card selected, the **detail panel** (340px, right) shows its state, name, CLI, folder and branch; its channels, each with its role, member count and **Leave**, and a `+` that lists the others to join as a member, the way in without a drag ("Not in any channel yet." with none); and **Send to <name>**, which submits its text with `when: "idle"` (§4) and says "Typed in when <name> is idle".
 - With a hub selected, the same panel is the **channel panel**, the way to read a channel and post to it:
   - **Header:** `#` and its name, how many members it has, a `…` with the hub's menu, and close.
-  - **Paused:** "Paused after 20 agent posts in a row" (the count it paused at, §14), how many posts are held, and **Resume**. Left out while it isn't paused.
+  - **Paused:** "Paused after 20 agent posts in a row" (the count it paused at, §14), or "Paused by you" when you paused it, how many posts are held, and **Resume**. Left out while it isn't paused.
   - **Members:** each agent's state, name and role, with **Remove**; a click on its name selects its card instead. A `+` lists the Workspace's agents that aren't in the channel, to join one as a member. With none in it: "No agents in it yet."
   - **Posts:** the newest 50 (§14), oldest first and opened at the end, each with its author (**You** for the user), its time and its whole text. Scrolling to the top reads the 50 before. While the channel is paused its newest `held` posts are marked **held**. A new post keeps the list at the end only if it was there. With none: "No posts yet."
   - **Post to #<name>:** posts as the user, and says "Each agent gets it once it is idle", or "Posting resumes #<name>" while it is paused. A refused post stays in the box.
@@ -922,7 +932,7 @@ Penpot "Canvas" → "Canvas — Codex offer".
 
 ### Testing
 
-- **unit:** the pan and zoom transform and its inverse, hit-testing, edges' ends, free spots, Tidy (no overlaps, the same result twice), which PRs are an agent's, last lines from recorded output; the view over a fake API: which panes get cards, join by drag and by panel, the paused hub, the channel panel (which posts read as held, a post, a refused one, older posts), Focus with 1, 3 and 4 selected; when the Codex offer shows and what each of its buttons does; live terminals: which attach and when they detach, that none sends a size, and who gets the keys, the wheel and a click.
+- **unit:** the pan and zoom transform and its inverse, hit-testing, edges' ends, free spots, Tidy (no overlaps, the same result twice), which PRs are an agent's, last lines from recorded output; the view over a fake API: which panes get cards, join by drag and by panel, the paused hub, a pause and a resume from its menu, the channel panel (which posts read as held, a post, a refused one, older posts), Focus with 1, 3 and 4 selected; when the Codex offer shows and what each of its buttons does; live terminals: which attach and when they detach, that none sends a size, and who gets the keys, the wheel and a click.
 - **integration:** the `canvas` route, the new pane fields and `activity`, with stub agents; a second stream of a pane is told the size the first one gives it.
 - **By hand, each GUI slice:** captures beside Penpot, Dark then Light, and idle CPU with a still canvas of 10 agents.
 

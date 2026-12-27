@@ -13,10 +13,13 @@ use serde::{Deserialize, Serialize};
 /// fails when `openapi.json` changes without a bump.
 ///
 /// `0` is every daemon from before it existed, whose `daemon.json` has no `api_version`.
-pub const API_VERSION: u32 = 39;
+pub const API_VERSION: u32 = 40;
 
 /// The first [`API_VERSION`] whose daemon marks agents as orchestrators (spec §16).
 const ORCHESTRATORS: u32 = 38;
+
+/// The first [`API_VERSION`] whose daemon pauses a channel when the user asks (spec §14).
+const PAUSE: u32 = 40;
 
 /// What `$XDG_RUNTIME_DIR/agentdeck/daemon.json` holds. The daemon writes it once it serves;
 /// the GUI and the CLI read it to reach the daemon.
@@ -50,6 +53,11 @@ impl DaemonInfo {
     /// Whether the daemon can mark an agent as an orchestrator (spec §16).
     pub fn marks_orchestrators(&self) -> bool {
         self.api_version >= ORCHESTRATORS
+    }
+
+    /// Whether the daemon can pause a channel when the user asks (spec §14).
+    pub fn pauses_channels(&self) -> bool {
+        self.api_version >= PAUSE
     }
 
     /// `ws://127.0.0.1:<port>/v1/ws`, the daemon's WebSocket (spec §5).
@@ -89,6 +97,17 @@ mod tests {
             assert!(!info(37).marks_orchestrators());
             assert!(info(38).marks_orchestrators());
             assert!(info(API_VERSION).marks_orchestrators());
+        }
+    }
+
+    mod pauses_channels {
+        use super::*;
+
+        #[test]
+        fn should_be_true_from_the_version_that_added_it() {
+            assert!(!info(39).pauses_channels());
+            assert!(info(40).pauses_channels());
+            assert!(info(API_VERSION).pauses_channels());
         }
     }
 

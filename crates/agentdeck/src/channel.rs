@@ -231,6 +231,19 @@ pub async fn run(client: &Client, command: ChannelCommand) -> anyhow::Result<Out
             let messages = newest(client, channel.id, limit.unwrap_or(LOG)).await?;
             Output::new(&messages, render::channel_log(&messages, &chrono::Local))
         }
+        ChannelCommand::Pause { at } => {
+            if here.agent(client).await?.is_some() {
+                anyhow::bail!("only the user can pause a channel");
+            }
+            let was = here.channel(client, &at).await?;
+            let paused = client.channel_pause().id(was.id).send().await;
+            let channel = paused.map_err(ApiError::from)?;
+            let human = match was.paused {
+                true => format!("#{} is already paused\n", channel.name),
+                false => format!("paused #{}\n", channel.name),
+            };
+            Output::new(&*channel, human)
+        }
         ChannelCommand::Resume { at } => {
             if here.agent(client).await?.is_some() {
                 anyhow::bail!("only the user can resume a paused channel");

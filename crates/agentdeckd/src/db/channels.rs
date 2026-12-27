@@ -12,7 +12,7 @@ use crate::model::{Channel, ChannelMember, Message, NewMember, PostedMessage};
 const COLUMNS: &str = "c.id, c.workspace_id, c.name, c.created_at,
      (SELECT m.created_at FROM messages m WHERE m.channel_id = c.id
       ORDER BY m.id DESC LIMIT 1) AS last_post_at,
-     c.agent_posts, c.paused_after IS NOT NULL AS paused,
+     c.agent_posts, c.paused_after IS NOT NULL AS paused, c.paused_by_user,
      (SELECT COUNT(*) FROM messages m WHERE m.channel_id = c.id AND m.id > c.paused_after) AS held";
 
 /// What waits for each member: the messages after its place, less its own, and less those a
@@ -34,6 +34,7 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<Channel> {
         members: Vec::new(),
         agent_posts: row.get("agent_posts")?,
         paused: row.get("paused")?,
+        paused_by_user: row.get("paused_by_user")?,
         held: row.get("held")?,
         last_post_at: row.get("last_post_at")?,
         created_at: row.get("created_at")?,
@@ -282,10 +283,28 @@ pub fn post(
 /// Starts channel `id`'s count of agent posts again, which resumes it if it was paused.
 fn restart_count(conn: &Connection, id: ChannelId) -> Result<(), DbError> {
     conn.execute(
-        "UPDATE channels SET agent_posts = 0, paused_after = NULL WHERE id = ?1",
+        "UPDATE channels SET agent_posts = 0, paused_after = NULL, paused_by_user = 0
+         WHERE id = ?1",
         [id.to_string()],
     )?;
     Ok(())
+}
+
+/// Pauses channel `id` for the user after its newest post, so what was posted still goes out; and
+/// whether it did. One that is paused already stays as it is.
+pub fn pause(conn: &Connection, id: ChannelId) -> Result<(Channel, bool), DbError> {
+    let channel = get(conn, id)?;
+    check_not_archived(conn, &channel)?;
+    if channel.paused {
+        return Ok((channel, false));
+    }
+    conn.execute(
+        "UPDATE channels SET paused_by_user = 1,
+           paused_after = (SELECT COALESCE(MAX(id), 0) FROM messages WHERE channel_id = ?1)
+         WHERE id = ?1",
+        [id.to_string()],
+    )?;
+    Ok((get(conn, id)?, true))
 }
 
 /// Resumes channel `id`, releasing what it holds; and whether it was paused.
