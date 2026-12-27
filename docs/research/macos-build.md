@@ -23,7 +23,7 @@ Research for [issue #523](https://github.com/bRRRITSCOLD/agentdeck/issues/523), 
 | [2](https://github.com/bRRRITSCOLD/agentdeck/actions/runs/52161977623) | `7bf765a` | Both tiers "as is" (`213b467`) and "stubbed" (`90ff278`), with a cache; unit tier on macOS 27 |
 | [3](https://github.com/bRRRITSCOLD/agentdeck/actions/runs/52166764576) | `b6af7b9` | Integration tier with the known causes removed (`915416d`); clippy past the compile errors |
 | [4](https://github.com/bRRRITSCOLD/agentdeck/actions/runs/52168215203) | `db51ff0` | Backtraces of the two crashes, process names, the GUI with stubs |
-| [5](https://github.com/bRRRITSCOLD/agentdeck/actions/runs/52169720185) | `d2bc99b` | What outlives a terminal's shell, on macOS and Linux |
+| [5](https://github.com/bRRRITSCOLD/agentdeck/actions/runs/52169720185) | `d2bc99b` | What outlives a terminal's shell, on macOS and Linux; the event two tests don't expect |
 
 The test steps carry `continue-on-error`, so a green job doesn't mean its tests passed: read the summary in the log. Runs 1 and 2 end red or cancelled because of jobs that never got a runner. Run 2's `probe` job was cancelled by me: its first step hung, and run 4 replaced it.
 
@@ -112,7 +112,7 @@ The counts are measured; what kind each one is, is my reading. The split between
 | 3 | agentdeckd `keyring::secret_service`, `support/keyring.rs:51` | no `dbus-daemon`, and no `gnome-keyring-daemon` for macOS | real: the macOS keychain isn't the Secret Service |
 | 4 | agentdeckd `panes`: `should_record_the_exit_though_a_child_left_running_holds_the_pty_200`, `should_be_hung_up_on_so_the_pty_closes_once_the_pane_exits_200`, `should_be_killed_when_it_ignores_sighup_200`, `should_end_a_child_in_a_session_of_its_own_holding_the_pty_204` | terminals are revoked, see below | **real** |
 | 1 | agentdeckd `panes.rs:282` | the test reads `/proc/<pid>/environ` | test-only |
-| 2 | agentdeckd `canvas.rs:112`, `ws.rs:234` | an event arrives while the test expects none | unknown, see "Not found out" |
+| 2 | agentdeckd `canvas.rs:112`, `ws.rs:234` | the event is `changed` for PR sync's `status`, sent shortly after the daemon starts; it fell into the 300 ms the tests listen for silence in 4 of 10 rounds ([run 5](https://github.com/bRRRITSCOLD/agentdeck/actions/runs/52169720185/job/161327829542)) | test-only, timing (reading) |
 
 Installing `dbus` doesn't rescue the notification tests. They then fail with `Mac platform not created on main thread` (measured): GPUI's macOS platform must start on the main thread, and Rust's test harness runs tests on others.
 
@@ -206,12 +206,11 @@ None of it is meant to be kept.
 
 - `213b467`: `cfg` gates around the three primary-selection calls in the GUI's tests.
 - `90ff278`: `/proc` reads answered by `ps`, `lsof`, `hostname` and `getsid`, in `pane.rs`, the client's `zombie` and the GUI's `path.rs`, plus the same in the test harnesses. The client's `binary_replaced` is not stubbed.
-- `915416d`: a script's process named after the script; `sleep` and `false` found where macOS keeps them; the zombie test without `/proc`.
+- `915416d`: run 3's stubs: a script's process named after the script; `sleep` and `false` found where macOS keeps them; the zombie test without `/proc`.
 - `.config/nextest.toml` writes JUnit files, and `.github/workflows/research-macos.yml` is the workflow.
 
 ## Not found out
 
-- **Which event** the tests at `canvas.rs:112` and `ws.rs:234` receive. The first also failed once and passed once with no stub in place, so it isn't only the stub.
 - How the real `claude` and `codex` show up as processes on macOS.
 - Anything about a real MacBook: more cores, a real GPU, Retina, trackpad, sleep.
 - Whether `font-kit` text matches the Linux rendering closely enough for the design comparison.
