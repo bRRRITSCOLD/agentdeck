@@ -1883,6 +1883,7 @@ mod tests {
             assert_eq!(harness.copied(cx).as_deref(), Some("before"));
         }
 
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         #[gpui::test]
         fn should_put_a_finished_selection_on_the_primary_selection(cx: &mut TestAppContext) {
             let (harness, cx) = Harness::live(b"hello world", cx);
@@ -2062,6 +2063,7 @@ mod tests {
         #[gpui::test]
         fn should_report_the_middle_and_right_buttons(cx: &mut TestAppContext) {
             let (mut harness, cx) = Harness::live(SGR_CLICKS, cx);
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
             cx.update(|_, cx| cx.write_to_primary(ClipboardItem::new_string("echo hi".into())));
             let at = harness.at(0, 0, Side::Left, cx);
 
@@ -2388,6 +2390,7 @@ mod tests {
             assert_eq!(harness.sent(), []);
         }
 
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         #[gpui::test]
         fn should_paste_the_primary_selection_on_a_middle_click(cx: &mut TestAppContext) {
             let (mut harness, cx) = Harness::live(b"", cx);
