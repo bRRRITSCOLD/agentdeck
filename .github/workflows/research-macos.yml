@@ -1,10 +1,10 @@
 name: Research macOS build
 
 # Throwaway: what breaks when agentdeck builds on macOS (issue #523). Never merged.
-# The third push's version: the integration tier with the causes found so far taken away (the
-# stubs, a TMPDIR without a symlink, fish and a setsid), and why two GUI tests crash. The first
-# push's version (each crate, clippy, doc, rust-packages, the GUI) and the second's (both tiers
-# as they are and stubbed, the image with macOS 27) are in the history.
+# The last push's version: where two GUI tests crash, how macOS answers what the daemon asks
+# /proc on Linux, and the GUI with those answers. The earlier pushes' versions are in the
+# history: each crate, clippy, doc, rust-packages and the GUI as they are; both tiers as they are
+# and stubbed; the integration tier without the known causes.
 
 on:
   push:
@@ -27,47 +27,9 @@ defaults:
     shell: bash
 
 jobs:
-  integration:
+  probe:
     runs-on: macos-26
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: 915416dd1af871ed5c2e6e2e3d9a38db5d31e6e9
-          persist-credentials: false
-      - uses: actions-rust-lang/setup-rust-toolchain@v2
-        with:
-          build-warnings: warn
-          cache-shared-key: research-integration
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest@0.9.151
-      - name: Build
-        run: |
-          mkdir -p logs
-          cargo nextest run --workspace --locked --profile integration --no-run 2>&1 | tee logs/build.log
-      - name: Install fish and a setsid
-        run: |
-          brew install fish > logs/brew.log 2>&1
-          mkdir -p "$RUNNER_TEMP/bin"
-          printf '#!/usr/bin/perl\nuse POSIX ();\nPOSIX::setsid() != -1 or die "setsid: $!";\nexec @ARGV or die;\n' > "$RUNNER_TEMP/bin/setsid"
-          chmod +x "$RUNNER_TEMP/bin/setsid"; echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-      - name: Test
-        continue-on-error: true
-        run: |
-          set +e
-          TMPDIR="$(cd "$TMPDIR" && pwd -P)"; export TMPDIR; echo "TMPDIR=$TMPDIR"; echo "processes before: $(ps ax | wc -l)"
-          cargo nextest run --workspace --locked --profile integration --retries 1 > logs/test-1.log 2>&1; echo "exit $?"
-          cp target/nextest/integration/junit.xml logs/junit-1.xml
-          sed -n '/ Summary /,$p' logs/test-1.log
-          echo "processes left: $(ps ax | wc -l)"; ps axo command= | sort | uniq -c | sort -rn | head -15
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with: { name: integration-3, path: logs }
-
-  gui:
-    runs-on: macos-26
-    timeout-minutes: 60
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
         with:
@@ -77,25 +39,48 @@ jobs:
         with:
           build-warnings: warn
           cache-shared-key: research-unit
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest@0.9.151
-      - name: Build
-        run: mkdir -p logs; cargo nextest run --workspace --locked --profile unit --no-run 2>&1 | tee logs/build.log
-      - name: Client tests
+      - name: Process names, folders and sed
         continue-on-error: true
-        run: cargo nextest run -p agentdeck-client --locked --profile unit 2>&1 | tail -40 | tee logs/client.log
+        timeout-minutes: 3
+        run: |
+          set +e; mkdir -p "$RUNNER_TEMP/probe/versions" "$RUNNER_TEMP/probe/bin"; cd "$RUNNER_TEMP/probe"
+          printf '#include <unistd.h>\nint main(void){sleep(20);return 0;}\n' > s.c
+          cc -o versions/2.1.3 s.c; ln -s ../versions/2.1.3 bin/claude; cp versions/2.1.3 bin/codex
+          printf '#!/bin/sh\nsleep 20\n' > bin/script; chmod +x bin/script
+          printf '#!/usr/bin/env node\nsetTimeout(()=>{},20000)\n' > bin/nodescript; chmod +x bin/nodescript
+          PATH="$PWD/bin:$PATH"
+          for p in claude codex script nodescript; do
+            SECRET_MARK=here $p --flag 'two words' > /dev/null 2>&1 & pid=$!; sleep 1
+            echo "== $p"
+            for f in ucomm comm args stat; do echo "$f: $(ps -ww -o $f= -p $pid)"; done
+            echo "shows its environment: $(ps -wwE -o command= -p $pid | grep -c SECRET_MARK=here)"
+          done
+          mkdir gone; (cd gone && exec sleep 20) > /dev/null 2>&1 & pid=$!; sleep 1
+          echo "== folder"; lsof -a -d cwd -p $pid -Fn; rmdir gone; echo "removed:"; lsof -a -d cwd -p $pid -Fn
+          time lsof -a -d cwd -p $pid -Fn > /dev/null; time ps -o ucomm= -p $pid
+          echo "== sed"; printf 'a\033[200~b\033[201~c' | sed 's/\x1b\[20[01]~//g' | od -c
       - name: Where the two GUI tests crash
         continue-on-error: true
         run: |
-          set +e
-          bin=$(ls -t target/debug/deps/agentdeck_gui-* | grep -v '\.d$' | head -1); echo "$bin"
+          set +e; mkdir -p logs
+          bin=$(cargo test -p agentdeck-gui --locked --no-run 2>&1 | tee logs/build-gui-test.log | sed -n 's/.*Executable unittests src\/main.rs (\(.*\)).*/\1/p')
+          tail -2 logs/build-gui-test.log; ls -l "$bin"; cp "$bin" "$RUNNER_TEMP/gui-test"
+          cd crates/agentdeck-gui
           for t in should_save_the_last_bounds_on_quit should_not_save_on_quit_when_nothing_moved; do
-            sudo lldb -b -o run -k 'thread info' -k 'register read pc far sp' -k 'bt 45' -k quit -- "$bin" --exact "window_state::tests::window_memory::$t" 2>&1 | tail -80
-          done | tee logs/lldb.log
-      - name: Clippy as in CI
+            sudo lldb -b -o run -k 'thread info' -k 'register read pc far sp' -k 'bt 45' -k quit -- "$RUNNER_TEMP/gui-test" --exact "window_state::tests::window_memory::$t" 2>&1 | tail -80
+          done | tee ../../logs/lldb.log
+      - name: GUI with font-kit and the stubs
         continue-on-error: true
-        run: cargo clippy --workspace --all-targets --locked --keep-going -- -D warnings 2>&1 | tee logs/clippy.log
+        run: |
+          set +e
+          cargo build --workspace --locked > logs/build.log 2>&1; cargo build -p agentdeck-gui --locked --features gpui-platform/font-kit >> logs/build.log 2>&1
+          tail -1 logs/build.log
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/run"; mkdir -p -m 700 "$XDG_RUNTIME_DIR"
+          target/debug/agentdeck ws new demo
+          RUST_LOG=info target/debug/agentdeck-gui > logs/gui.log 2>&1 &
+          gui=$!; sleep 25
+          screencapture -x logs/gui.png
+          kill $gui; wait $gui; echo "GUI exit $?"; cat logs/gui.log
       - uses: actions/upload-artifact@v7
         if: always()
-        with: { name: gui-3, path: logs }
+        with: { name: probe, path: logs }
