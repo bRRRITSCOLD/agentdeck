@@ -163,7 +163,11 @@ mod starting_the_daemon {
     #[test]
     fn should_fail_when_the_daemon_exits_before_serving() {
         let env = TestEnv::new();
-        let false_bin = OsString::from("/bin/false");
+        let false_bin = OsString::from(if cfg!(target_os = "macos") {
+            "/usr/bin/false"
+        } else {
+            "/bin/false"
+        });
 
         let run = env.run_with(&["ws", "ls"], &[("AGENTDECK_DAEMON", &false_bin)]);
 

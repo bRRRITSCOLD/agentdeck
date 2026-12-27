@@ -1244,10 +1244,17 @@ fn foreground(leader: i32) -> Option<Foreground> {
     #[cfg(target_os = "macos")]
     if true {
         let args = research::ps(leader, "args")?;
-        return Some(Foreground {
-            name: research::ps(leader, "ucomm")?,
-            args: args.split_whitespace().map(str::to_owned).collect(),
-        });
+        let args: Vec<String> = args.split_whitespace().map(str::to_owned).collect();
+        let mut name = research::ps(leader, "ucomm")?;
+        // Linux names a `#!/bin/sh` script's process after the script, macOS after the shell.
+        if let [shell, script, ..] = args.as_slice()
+            && shell.starts_with('/')
+            && shell.ends_with("sh")
+            && let Some((_, script)) = script.rsplit_once('/')
+        {
+            name = script.to_owned();
+        }
+        return Some(Foreground { name, args });
     }
     let name = std::fs::read_to_string(format!("/proc/{leader}/comm")).ok()?;
     let cmdline = std::fs::read(format!("/proc/{leader}/cmdline")).unwrap_or_default();

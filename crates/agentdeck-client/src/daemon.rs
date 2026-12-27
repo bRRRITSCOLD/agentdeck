@@ -601,7 +601,11 @@ mod tests {
             ));
             std::fs::create_dir_all(&dir).expect("making the temp dir");
             let sleep = dir.join("sleep");
-            std::fs::copy("/usr/bin/sleep", &sleep).expect("copying sleep");
+            let installed = ["/usr/bin/sleep", "/bin/sleep"]
+                .into_iter()
+                .find(|path| Path::new(path).exists())
+                .expect("a sleep");
+            std::fs::copy(installed, &sleep).expect("copying sleep");
             let child = Command::new(&sleep)
                 .arg("30")
                 .spawn()
@@ -862,10 +866,13 @@ mod tests {
             let mut child = Command::new("true").spawn().expect("running true");
             let stat = format!("/proc/{}/stat", child.id());
             let deadline = Instant::now() + Duration::from_secs(5);
-            while !std::fs::read_to_string(&stat)
-                .expect("an unreaped child keeps its /proc entry")
-                .rsplit_once(')')
-                .is_some_and(|(_, state)| state.trim_start().starts_with('Z'))
+            #[cfg(target_os = "macos")]
+            std::thread::sleep(Duration::from_secs(1));
+            while cfg!(not(target_os = "macos"))
+                && !std::fs::read_to_string(&stat)
+                    .expect("an unreaped child keeps its /proc entry")
+                    .rsplit_once(')')
+                    .is_some_and(|(_, state)| state.trim_start().starts_with('Z'))
             {
                 assert!(Instant::now() < deadline, "true never exited");
                 std::thread::sleep(Duration::from_millis(10));
