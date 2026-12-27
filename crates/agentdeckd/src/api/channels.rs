@@ -181,6 +181,24 @@ pub(crate) async fn channel_post(
     Ok(HttpResponseCreated(posted))
 }
 
+/// Pauses a channel for the user: agents can still post, and it holds those posts until the user
+/// resumes it or posts. What was posted before still goes out. Changes nothing when it is paused
+/// already. 409 `archived` when its Workspace is.
+#[endpoint { method = POST, path = "/v1/channels/{id}/pause" }]
+pub(crate) async fn channel_pause(
+    rqctx: RequestContext<ApiContext>,
+    _auth: Authorized,
+    path: Path<IdPath<ChannelId>>,
+) -> Result<HttpResponseOk<Channel>, HttpError> {
+    let context = rqctx.context();
+    let id = path.into_inner().id;
+    let (channel, paused) = context.db.call(move |c| db::channels::pause(c, id)).await?;
+    if paused {
+        context.events.changed(Entity::Channel, id);
+    }
+    Ok(HttpResponseOk(channel))
+}
+
 /// Resumes a paused channel: the posts it holds go to its members, and its count of agent posts
 /// starts again. Changes nothing when it isn't paused. 409 `archived` when its Workspace is.
 #[endpoint { method = POST, path = "/v1/channels/{id}/resume" }]

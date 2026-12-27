@@ -157,6 +157,10 @@ pub trait Api: Send + Sync {
     /// Submits `text` to the agent in `pane` once it is idle.
     fn send_to_agent(&self, pane: PaneId, text: String, cx: &App) -> Task<anyhow::Result<()>>;
 
+    /// Pauses `channel`, which holds what agents post from then on; one that is paused stays as
+    /// it is.
+    fn pause_channel(&self, channel: ChannelId, cx: &App) -> Task<anyhow::Result<()>>;
+
     /// Resumes `channel`, which sends the posts it holds; one that isn't paused stays as it is.
     fn resume_channel(&self, channel: ChannelId, cx: &App) -> Task<anyhow::Result<()>>;
 
@@ -575,6 +579,14 @@ impl Api for Daemon {
         })
     }
 
+    fn pause_channel(&self, channel: ChannelId, cx: &App) -> Task<anyhow::Result<()>> {
+        let client = self.client.clone();
+        runtime::spawn(cx, async move {
+            (client.channel_pause().id(channel).send().await).map_err(ApiError::from)?;
+            Ok(())
+        })
+    }
+
     fn resume_channel(&self, channel: ChannelId, cx: &App) -> Task<anyhow::Result<()>> {
         let client = self.client.clone();
         runtime::spawn(cx, async move {
@@ -976,6 +988,8 @@ pub(crate) mod fake {
         pub joined_channels: Mutex<Vec<(ChannelId, PaneId, ChannelRole)>>,
         /// The channels left: each one and the pane, in order.
         pub left_channels: Mutex<Vec<(ChannelId, PaneId)>>,
+        /// The channels paused, in order.
+        pub paused_channels: Mutex<Vec<ChannelId>>,
         /// The channels resumed, in order.
         pub resumed_channels: Mutex<Vec<ChannelId>>,
         /// How often the Codex rule was added.
@@ -1776,6 +1790,7 @@ pub(crate) mod fake {
             // The user's post resumes it (spec §14).
             self.change_channel(channel, &self.posted, (channel, text), |held| {
                 (held.paused, held.held, held.agent_posts) = (false, 0, 0);
+                held.paused_by_user = false;
             })
         }
 
@@ -1796,9 +1811,16 @@ pub(crate) mod fake {
             Task::ready(Ok(()))
         }
 
+        fn pause_channel(&self, channel: ChannelId, _cx: &App) -> Task<anyhow::Result<()>> {
+            self.change_channel(channel, &self.paused_channels, channel, |held| {
+                (held.paused, held.paused_by_user) = (true, true);
+            })
+        }
+
         fn resume_channel(&self, channel: ChannelId, _cx: &App) -> Task<anyhow::Result<()>> {
             self.change_channel(channel, &self.resumed_channels, channel, |held| {
                 (held.paused, held.held, held.agent_posts) = (false, 0, 0);
+                held.paused_by_user = false;
             })
         }
 

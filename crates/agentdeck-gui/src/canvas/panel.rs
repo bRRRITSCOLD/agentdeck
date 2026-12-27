@@ -17,7 +17,7 @@ use gpui::{
 
 use super::card;
 use super::places::Node;
-use super::view::ChannelAction;
+use super::view::HubItem;
 use crate::state_dot;
 
 /// How wide the panel is. Raw in Penpot too: no sizing token is 340px.
@@ -41,7 +41,7 @@ pub enum PanelEvent {
     /// Show this agent's live terminal.
     Focus(PaneId),
     /// What the channel's menu picked.
-    Channel(ChannelAction),
+    Channel(HubItem),
 }
 
 /// An agent of the Workspace, or a shell that hosted one, as a channel lists it.

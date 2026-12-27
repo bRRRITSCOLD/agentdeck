@@ -35,6 +35,7 @@ const MIGRATION_LIST: &[M<'static>] = &[
     M::up(include_str!("migrations/0004_channels.sql")),
     M::up(include_str!("migrations/0005_canvas_nodes.sql")),
     M::up(include_str!("migrations/0006_orchestrators.sql")),
+    M::up(include_str!("migrations/0007_pause_by_user.sql")),
 ];
 const MIGRATIONS: Migrations<'static> = Migrations::from_slice(MIGRATION_LIST);
 

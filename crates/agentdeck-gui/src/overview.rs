@@ -361,6 +361,7 @@ pub(crate) mod fixtures {
             members: Vec::new(),
             name: name.into(),
             paused,
+            paused_by_user: false,
             workspace_id: workspace,
         }
     }

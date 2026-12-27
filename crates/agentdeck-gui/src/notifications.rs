@@ -10,7 +10,7 @@
 //!   PR ([`pr_tag`]), or as one "N PRs changed" when more than 3 PRs changed.
 //!
 //! - **Channels:** a channel pausing itself after enough agent posts in a row (spec §14), once per
-//!   pause.
+//!   pause. One the user pauses says nothing.
 //!
 //! A muted workspace's panes and channels never alert. A PR alert is muted only when every unarchived
 //! Workspace linking its Repository is muted; a Repository linked nowhere, or only by archived
@@ -129,12 +129,12 @@ pub fn pane_alerts(before: &Snapshot, after: &Snapshot) -> Vec<Alert> {
         .collect()
 }
 
-/// The alerts for the channels both reads hold that paused: "#impl is paused" over "20 agent
-/// posts in a row · \<workspace>".
+/// The alerts for the channels both reads hold that paused themselves: "#impl is paused" over
+/// "20 agent posts in a row · \<workspace>". The user knows of a pause they asked for.
 pub fn channel_alerts(before: &Snapshot, after: &Snapshot) -> Vec<Alert> {
     let paused = |channel: &&Channel| {
         let was = before.channels.iter().find(|c| c.id == channel.id);
-        channel.paused && was.is_some_and(|was| !was.paused)
+        channel.paused && !channel.paused_by_user && was.is_some_and(|was| !was.paused)
     };
     (after.channels.iter().filter(paused))
         .filter(|channel| !muted(after, channel.workspace_id))
@@ -545,6 +545,14 @@ mod tests {
             assert_eq!(channel_alerts(&paused, &paused), []);
             assert_eq!(channel_alerts(&paused, &running), []);
             assert_eq!(channel_alerts(&web(), &paused), [], "first read paused");
+        }
+
+        #[test]
+        fn should_not_alert_for_a_pause_the_user_asked_for() {
+            let mut paused = with_channel(web(), true);
+            paused.channels[0].paused_by_user = true;
+
+            assert_eq!(channel_alerts(&with_channel(web(), false), &paused), []);
         }
 
         #[test]

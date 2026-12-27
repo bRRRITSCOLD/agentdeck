@@ -116,11 +116,24 @@ pub fn mark_label(marked: bool) -> &'static str {
     }
 }
 
-/// What a hub's context menu and its panel's hold (spec §15).
-pub const HUB_MENU: [Item<ChannelAction>; 2] = [
-    Item::new("Rename channel", ChannelAction::Rename),
-    Item::destructive("Delete channel", ChannelAction::Delete),
-];
+/// What the menu of `channel`'s hub holds, and its panel's (spec §15): Resume in Pause's place
+/// while it is paused, and no Pause under a daemon that can't.
+pub fn hub_menu(channel: &Channel, can_pause: bool) -> Vec<Item<HubItem>> {
+    let mut items = vec![Item::new(
+        "Rename channel",
+        HubItem::Ask(ChannelAction::Rename),
+    )];
+    if channel.paused {
+        items.push(Item::new("Resume channel", HubItem::Resume));
+    } else if can_pause {
+        items.push(Item::new("Pause channel", HubItem::Pause));
+    }
+    items.push(Item::destructive(
+        "Delete channel",
+        HubItem::Ask(ChannelAction::Delete),
+    ));
+    items
+}
 
 /// An edge's width, and a selected one's; Penpot's strokes. Then the least either draws at.
 const EDGE: Pixels = px(1.5);
@@ -152,6 +165,17 @@ pub enum ChannelAction {
     Rename,
     /// Delete it, asking first.
     Delete,
+}
+
+/// An item of a hub's menu, which its panel has too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HubItem {
+    /// Hold what agents post until it is resumed.
+    Pause,
+    /// Send what it holds.
+    Resume,
+    /// Ask this of the Workspace's view.
+    Ask(ChannelAction),
 }
 
 /// What a card asks of the Workspace's view.
@@ -346,6 +370,8 @@ pub struct CanvasView {
     making: Option<Making>,
     /// Whether its daemon can mark an agent as an orchestrator.
     can_mark: bool,
+    /// Whether its daemon can pause a channel when asked.
+    can_pause: bool,
     /// Whether it is the side showing.
     shown: bool,
     focus: FocusHandle,
@@ -406,6 +432,7 @@ impl CanvasView {
             menu: None,
             making: None,
             can_mark: connection.read(cx).marks_orchestrators(),
+            can_pause: connection.read(cx).pauses_channels(),
             shown: false,
             focus: cx.focus_handle(),
             rereads: Rereads::default(),
@@ -655,7 +682,9 @@ impl CanvasView {
             Node::Channel(channel) => {
                 let (channel, listed) = (self.channel(channel)?.clone(), self.listed());
                 let message = message.clone();
-                let view = cx.new(|cx| ChannelPanel::new(channel, listed, message, api, cx));
+                let can_pause = self.can_pause;
+                let view =
+                    cx.new(|cx| ChannelPanel::new(channel, listed, can_pause, message, api, cx));
                 let events = cx.subscribe_in(&view, window, Self::on_panel);
                 (PanelView::Channel(view), events)
             }
@@ -714,9 +743,9 @@ impl CanvasView {
                 self.show(node, window, cx);
             }
             PanelEvent::Focus(pane) => self.focus_on(vec![pane], cx),
-            PanelEvent::Channel(action) => {
+            PanelEvent::Channel(item) => {
                 if let Some(Node::Channel(channel)) = self.panel.as_ref().map(|panel| panel.node) {
-                    cx.emit(CanvasRequest::Channel(channel, action));
+                    self.pick_hub(channel, item, window, cx);
                 }
             }
         }
@@ -1228,6 +1257,21 @@ impl CanvasView {
         }
     }
 
+    /// Does what `item` of the menu of `channel`'s hub or panel says.
+    fn pick_hub(
+        &mut self,
+        channel: ChannelId,
+        item: HubItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match item {
+            HubItem::Ask(action) => cx.emit(CanvasRequest::Channel(channel, action)),
+            HubItem::Pause => self.pause(channel, window, cx),
+            HubItem::Resume => self.resume(channel, window, cx),
+        }
+    }
+
     /// The left button went down on the plane.
     fn press_plane(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
@@ -1485,6 +1529,16 @@ impl CanvasView {
         toast_failure(joining, title, window, cx);
     }
 
+    /// Pauses `channel`; its hub says so once it is read again.
+    fn pause(&self, channel: ChannelId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(channel) = self.channel(channel) else {
+            return;
+        };
+        let title = format!("Couldn't pause #{}", channel.name);
+        let pausing = self.api.pause_channel(channel.id, cx);
+        toast_failure(pausing, title, window, cx);
+    }
+
     /// Resumes `channel`; its hub stops saying it is paused once it is read again.
     fn resume(&self, channel: ChannelId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(channel) = self.channel(channel) else {
@@ -1589,7 +1643,7 @@ impl CanvasView {
         &mut self,
         node: Node,
         items: &[Item<A>],
-        pick: impl Fn(&mut Self, A, &mut Context<Self>) + 'static,
+        pick: impl Fn(&mut Self, A, &mut Window, &mut Context<Self>) + 'static,
         at: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1608,7 +1662,7 @@ impl CanvasView {
                 window.focus(&this.focus, cx);
                 this.update_panel(window, cx);
                 if let Some(action) = picked {
-                    pick(this, *action, cx);
+                    pick(this, *action, window, cx);
                 }
                 cx.notify();
             },
@@ -1872,10 +1926,17 @@ impl CanvasView {
                     // Or the plane takes the keyboard back from the menu.
                     cx.stop_propagation();
                     let (node, at) = (Node::Channel(id), event.position);
-                    let pick = move |_: &mut Self, action, cx: &mut Context<Self>| {
-                        cx.emit(CanvasRequest::Channel(id, action));
+                    let Some(channel) = this.channel(id) else {
+                        return;
                     };
-                    this.open_menu(node, &HUB_MENU, pick, at, window, cx);
+                    let menu = hub_menu(channel, this.can_pause);
+                    let pick = move |this: &mut Self,
+                                     item,
+                                     window: &mut Window,
+                                     cx: &mut Context<Self>| {
+                        this.pick_hub(id, item, window, cx);
+                    };
+                    this.open_menu(node, &menu, pick, at, window, cx);
                 }),
             )
             .child(pill.ring(ring))
@@ -2079,9 +2140,10 @@ impl CanvasView {
                     // Or the plane takes the keyboard back from the menu.
                     cx.stop_propagation();
                     let (node, at) = (Node::Agent(pane), event.position);
-                    let pick = move |this: &mut Self, item, cx: &mut Context<Self>| {
-                        this.pick(pane, item, cx);
-                    };
+                    let pick =
+                        move |this: &mut Self, item, _: &mut Window, cx: &mut Context<Self>| {
+                            this.pick(pane, item, cx);
+                        };
                     let menu = this.card_menu(pane);
                     this.open_menu(node, &menu, pick, at, window, cx);
                 }),
@@ -4943,6 +5005,65 @@ pub(super) mod tests {
 
             let small = cx.debug_bounds("resume impl").expect("Resume");
             assert_eq!(small.size, resume);
+        }
+
+        #[gpui::test]
+        fn should_pause_and_resume_from_its_hubs_menu(cx: &mut TestAppContext) {
+            let channels = vec![channel(5, "impl", &[])];
+            let (harness, cx) = open_with(vec![], channels, vec![hub(5, 600., 300.)], cx);
+            let pick = |item, cx: &mut VisualTestContext| {
+                let at = middle("hub impl", cx);
+                cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+                settle(cx);
+                click(item, cx);
+                harness.read_channels(cx);
+            };
+
+            pick("menu Pause channel", cx);
+
+            assert_eq!(*harness.api.paused_channels.lock().unwrap(), [id(5)]);
+            assert!(cx.debug_bounds("paused impl").is_some());
+
+            pick("menu Resume channel", cx);
+
+            assert_eq!(*harness.api.resumed_channels.lock().unwrap(), [id(5)]);
+            assert!(cx.debug_bounds("paused impl").is_none());
+            assert_eq!(harness.requests(), [], "the canvas does both itself");
+        }
+
+        #[gpui::test]
+        fn should_toast_why_it_couldnt_be_paused(cx: &mut TestAppContext) {
+            let channels = vec![channel(5, "impl", &[])];
+            let (harness, cx) = open_with(vec![], channels, vec![hub(5, 600., 300.)], cx);
+            harness.api.fail_next("no daemon");
+
+            let at = middle("hub impl", cx);
+            cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+            settle(cx);
+            click("menu Pause channel", cx);
+
+            let shown = cx.update(|_, cx| notice::shown(cx));
+            let title = &shown.last().expect("a toast").title;
+            assert_eq!(title, "Couldn't pause #impl");
+        }
+
+        #[test]
+        fn should_be_offered_only_where_the_daemon_can_and_resume_always() {
+            let labels = |paused, can_pause| -> Vec<&str> {
+                let channel = Channel {
+                    paused,
+                    ..channel(5, "impl", &[])
+                };
+                let items = hub_menu(&channel, can_pause);
+                items.into_iter().map(|item| item.label).collect()
+            };
+
+            let paused = ["Rename channel", "Resume channel", "Delete channel"];
+            assert_eq!(labels(true, true), paused);
+            assert_eq!(labels(true, false), paused);
+            let running = ["Rename channel", "Pause channel", "Delete channel"];
+            assert_eq!(labels(false, true), running);
+            assert_eq!(labels(false, false), ["Rename channel", "Delete channel"]);
         }
 
         #[gpui::test]

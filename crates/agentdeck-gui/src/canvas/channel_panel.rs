@@ -1,6 +1,6 @@
-//! The detail panel on a channel (spec §15), Penpot "Canvas — channel" and "Canvas — channel
-//! paused": its members, its posts and the box that posts to it as the user, with Resume while
-//! it is paused.
+//! The detail panel on a channel (spec §15), Penpot "Canvas — channel", "Canvas — channel
+//! paused" and "Canvas — channel paused by you": its members, its posts and the box that posts
+//! to it as the user, with Resume while it is paused.
 //!
 //! It reads the newest posts when it opens and again on each `changed` of its channel, and the
 //! ones before once the list is scrolled to its top. The list opens at its end, and stays there
@@ -30,7 +30,7 @@ use super::message_box::MessageBox;
 use super::panel::{self, Listed, PanelEvent};
 use super::places::Node;
 use super::posts::{self, Posts, Took};
-use super::view::{HUB_MENU, toast_failure};
+use super::view::{hub_menu, toast_failure};
 use crate::api::Api;
 use crate::overview::agent_posts_in_a_row;
 use crate::rereads::Rereads;
@@ -49,6 +49,8 @@ pub struct ChannelPanel {
     channel: Channel,
     /// Every pane of the Workspace that has an agent or had one, in tab and layout order.
     listed: Vec<Listed>,
+    /// Whether the daemon can pause a channel when asked.
+    can_pause: bool,
     posts: Posts,
     /// Whether the posts were read yet, or why they couldn't be.
     read: Result<bool, SharedString>,
@@ -73,10 +75,11 @@ fn held_note(held: u32) -> String {
 
 impl ChannelPanel {
     /// The panel on `channel`, in a Workspace whose panes are `listed`, over the box to post
-    /// to it. It starts reading its posts.
+    /// to it, under a daemon that `can_pause` it or not. It starts reading its posts.
     pub fn new(
         channel: Channel,
         listed: Vec<Listed>,
+        can_pause: bool,
         message: Entity<MessageBox>,
         api: Arc<dyn Api>,
         cx: &mut Context<Self>,
@@ -88,6 +91,7 @@ impl ChannelPanel {
             api,
             channel,
             listed,
+            can_pause,
             posts: Posts::default(),
             read: Ok(false),
             list,
@@ -193,8 +197,9 @@ impl ChannelPanel {
 
     fn header(&self, cx: &mut Context<Self>) -> Div {
         let this = cx.weak_entity();
-        let content = dropdown(&HUB_MENU, move |action, _, cx| {
-            let _ = this.update(cx, |_, cx| cx.emit(PanelEvent::Channel(action)));
+        let items = hub_menu(&self.channel, self.can_pause);
+        let content = dropdown(&items, move |item, _, cx| {
+            let _ = this.update(cx, |_, cx| cx.emit(PanelEvent::Channel(item)));
         });
         let menu = div()
             .debug_selector(|| "channel menu".into())
@@ -222,7 +227,10 @@ impl ChannelPanel {
     /// Penpot `Paused`: why it is, how many posts wait, and Resume.
     fn paused(&self, cx: &mut Context<Self>) -> Div {
         let s = cx.theme().semantic();
-        let why = format!("Paused after {}", agent_posts_in_a_row(&self.channel));
+        let why = match self.channel.paused_by_user {
+            true => "Paused by you".to_owned(),
+            false => format!("Paused after {}", agent_posts_in_a_row(&self.channel)),
+        };
         div()
             .debug_selector(|| "channel paused".into())
             .flex_none()
@@ -591,6 +599,24 @@ mod tests {
             assert_eq!(*harness.api.resumed_channels.lock().unwrap(), [id(5)]);
             assert!(cx.debug_bounds("channel paused").is_none());
             assert!(cx.debug_bounds("held 5").is_none());
+        }
+
+        #[gpui::test]
+        fn should_say_who_paused_it_from_its_menu(cx: &mut TestAppContext) {
+            let (harness, cx) = open_with_posts(5, |_| {}, cx);
+
+            click("channel menu", cx);
+            cx.simulate_keystrokes("down down enter");
+            settle(cx);
+            harness.read_channels(cx);
+
+            assert_eq!(*harness.api.paused_channels.lock().unwrap(), [id(5)]);
+            assert!(cx.debug_bounds("Paused by you").is_some());
+            assert!(cx.debug_bounds("Posting resumes #review").is_some());
+            assert!(
+                cx.debug_bounds("held 5").is_none(),
+                "posted before the pause"
+            );
         }
 
         #[gpui::test]
