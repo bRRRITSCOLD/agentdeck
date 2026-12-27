@@ -20,3 +20,10 @@ fail-fast = false
 default-filter = "binary(integration) | test(/(^|::)integration_tests::/)"
 slow-timeout = { period = "60s", terminate-after = 2 }
 fail-fast = false
+
+# Research branch only: a machine-readable report per tier.
+[profile.unit.junit]
+path = "junit.xml"
+
+[profile.integration.junit]
+path = "junit.xml"
