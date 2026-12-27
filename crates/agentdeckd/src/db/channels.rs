@@ -5,7 +5,7 @@ use agentdeck_core::{ChannelId, ChannelRole, PaneId, TabId, WorkspaceId};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::{DbError, exists, new_id, now, opt_text, panes, text, workspaces};
-use crate::agents::brief::hint;
+use crate::agents::brief::{for_another, hint, not_for_you};
 use crate::model::{Channel, ChannelMember, Message, NewMember, PostedMessage};
 
 /// A channel's columns, but for its members, which [`with_members`] reads.
@@ -426,6 +426,8 @@ struct Post {
     delivered: i64,
     /// How it is typed.
     line: String,
+    /// What it says.
+    body: String,
 }
 
 /// Takes what waits for `pane`, across its channels, and moves its places past it; `None` when
@@ -448,6 +450,7 @@ pub fn take_waiting(conn: &mut Connection, pane: PaneId) -> Result<Option<Waitin
                 role: text(row, "role")?,
                 delivered: row.get("delivered")?,
                 line: format!("#{name} ({author}): {body}"),
+                body,
                 name,
             })
         })?;
@@ -461,7 +464,8 @@ pub fn take_waiting(conn: &mut Connection, pane: PaneId) -> Result<Option<Waitin
         [pane.to_string()],
         |row| row.get(0),
     )?;
-    let waiting = batch(&agent, posts);
+    let others = others(&tx, pane)?;
+    let waiting = batch(&agent, &others, posts);
     for moved in &waiting.moved {
         set_delivered(&tx, pane, moved.channel, moved.from, moved.to)?;
     }
@@ -469,18 +473,39 @@ pub fn take_waiting(conn: &mut Connection, pane: PaneId) -> Result<Option<Waitin
     Ok(Some(waiting))
 }
 
+/// The other members of each channel `pane` is in, by name, in the order they joined.
+fn others(conn: &Connection, pane: PaneId) -> Result<Vec<(ChannelId, String)>, DbError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT o.channel_id, p.name FROM channel_members cm
+         JOIN channel_members o ON o.channel_id = cm.channel_id AND o.pane_id <> cm.pane_id
+         JOIN panes p ON p.id = o.pane_id
+         WHERE cm.pane_id = ?1 ORDER BY o.joined_at, o.rowid",
+    )?;
+    let rows = stmt.query_map([pane.to_string()], |row| {
+        Ok((text(row, "channel_id")?, row.get("name")?))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 /// `posts`, oldest first and at least one, as one message to the agent called `agent`, less
-/// those past [`BATCH_BYTES`].
-fn batch(agent: &str, posts: Vec<Post>) -> Waiting {
+/// those past [`BATCH_BYTES`]. `others` are the other members of its channels.
+fn batch(agent: &str, others: &[(ChannelId, String)], posts: Vec<Post>) -> Waiting {
     let mut lines: Vec<String> = Vec::new();
     let mut bytes = 0;
     let mut moved: Vec<Moved> = Vec::new();
     let mut channels: Vec<(String, ChannelRole)> = Vec::new();
+    // Whom each post that isn't for this agent is for.
+    let mut for_others: Vec<&str> = Vec::new();
     for post in posts {
         bytes += post.line.len() + 1;
         if !lines.is_empty() && bytes > BATCH_BYTES {
             break;
         }
+        let there: Vec<&str> = (others.iter())
+            .filter(|(channel, _)| *channel == post.channel)
+            .map(|(_, name)| name.as_str())
+            .collect();
+        for_others.extend(for_another(agent, &there, &post.body));
         lines.push(post.line);
         match moved.iter_mut().find(|moved| moved.channel == post.channel) {
             Some(moved) => moved.to = post.id,
@@ -498,12 +523,30 @@ fn batch(agent: &str, posts: Vec<Post>) -> Waiting {
     let channels: Vec<_> = (channels.iter())
         .map(|(name, role)| (name.as_str(), *role))
         .collect();
-    lines.push(hint(agent, &channels));
+    lines.push(if for_others.len() == posts {
+        not_for_you(agent, channels.len() > 1, posts, &once(for_others))
+    } else {
+        let there = (others.iter())
+            .filter(|(channel, _)| moved.iter().any(|moved| moved.channel == *channel))
+            .map(|(_, name)| name.as_str());
+        hint(agent, &channels, posts, &once(there))
+    });
     Waiting {
         text: lines.join("\n"),
         posts,
         moved,
     }
+}
+
+/// Each of `names` once, in order.
+fn once<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
+    let mut once: Vec<&str> = Vec::new();
+    for name in names {
+        if !once.contains(&name) {
+            once.push(name);
+        }
+    }
+    once
 }
 
 /// Moves `pane`'s place in `channel`, unless it isn't at `from` any more.
@@ -560,6 +603,7 @@ mod tests {
                 role: ChannelRole::Member,
                 delivered: 3,
                 line: line.to_owned(),
+                body: line.to_owned(),
             }
         }
 
@@ -571,14 +615,14 @@ mod tests {
                 post(9, 1, "#impl (codex): four"),
             ];
 
-            let waiting = batch("claude", posts);
+            let waiting = batch("claude", &[], posts);
 
             let both = [("c1", ChannelRole::Member), ("c2", ChannelRole::Member)];
             assert_eq!(
                 waiting.text,
                 format!(
                     "#impl (lead): one\ntwo\n#review (user): three\n#impl (codex): four\n{}",
-                    hint("claude", &both)
+                    hint("claude", &both, 3, &[])
                 )
             );
             assert_eq!(waiting.posts, 3);
@@ -595,7 +639,7 @@ mod tests {
             let half = "a".repeat(BATCH_BYTES / 2 - 1);
             let posts = vec![post(4, 1, &half), post(5, 1, &half), post(6, 1, "b")];
 
-            let waiting = batch("claude", posts);
+            let waiting = batch("claude", &[], posts);
 
             assert_eq!((waiting.posts, waiting.moved[0].to), (2, 5));
         }
@@ -605,17 +649,61 @@ mod tests {
             let half = "a".repeat(BATCH_BYTES / 2 - 1);
             let posts = vec![post(4, 1, &half), post(5, 1, &half), post(6, 2, "b")];
 
-            let waiting = batch("claude", posts);
+            let waiting = batch("claude", &[], posts);
 
-            let only = hint("claude", &[("c1", ChannelRole::Member)]);
+            let only = hint("claude", &[("c1", ChannelRole::Member)], 2, &[]);
             assert!(waiting.text.ends_with(&format!("a\n{only}")));
+        }
+
+        #[test]
+        fn should_name_once_each_other_member_of_the_posts_channels() {
+            let member = |in_channel, name: &str| (channel(in_channel), name.to_owned());
+            let others = [
+                member(1, "lead"),
+                member(3, "docs"),
+                member(2, "lead"),
+                member(2, "review"),
+            ];
+
+            let waiting = batch("claude", &others, vec![post(4, 1, "a"), post(5, 2, "b")]);
+
+            let both = [("c1", ChannelRole::Member), ("c2", ChannelRole::Member)];
+            let hint = hint("claude", &both, 2, &["lead", "review"]);
+            assert_eq!(waiting.text, format!("a\nb\n{hint}"));
+        }
+
+        #[test]
+        fn should_say_so_when_every_post_is_for_another_agent() {
+            let others = [
+                (channel(1), "lead".to_owned()),
+                (channel(2), "review".to_owned()),
+            ];
+            let typed = |posts| batch("claude", &others, posts).text;
+
+            let all = vec![
+                post(4, 1, "lead, a?"),
+                post(5, 1, "lead: b"),
+                post(6, 2, "@review c"),
+            ];
+            let not_mine = not_for_you("claude", true, 3, &["lead", "review"]);
+            assert_eq!(
+                typed(all),
+                format!("lead, a?\nlead: b\n@review c\n{not_mine}")
+            );
+
+            // Who isn't in a post's channel can't be whom it is for.
+            for second in ["b?", "review, b?"] {
+                let some = vec![post(4, 1, "lead, a?"), post(5, 1, second)];
+                let hint = hint("claude", &[("c1", ChannelRole::Member)], 2, &["lead"]);
+                assert_eq!(typed(some), format!("lead, a?\n{second}\n{hint}"));
+            }
         }
 
         #[test]
         fn should_take_a_first_post_however_long() {
             let long = "a".repeat(BATCH_BYTES + 1);
 
-            let waiting = batch("claude", vec![post(4, 1, &long), post(5, 1, "b")]);
+            let waiting = batch("claude", &[], vec![post(4, 1, &long), post(5, 1, "b")]);
 
             assert_eq!(waiting.posts, 1);
         }

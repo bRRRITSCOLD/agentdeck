@@ -725,14 +725,22 @@ What happens to waiting posts, which are rows and not a queue in memory:
 
 An agent that gets a bare `#impl (lead): <text>` takes it for its user's prompt and answers in its own pane, where nobody in the channel reads it: real Claude Code did so 2 times out of 2 (https://github.com/bRRRITSCOLD/agentdeck/issues/507). So every delivery ends with a hint, whatever the agent and however it was started. It comes every time, since an agent forgets what it was told once its context is compacted, and it carries the agent's name as it is now, since nothing else tells an agent what the others call it:
 
-| The posts are from | The hint |
+| The posts | The hint |
 |---|---|
-| One channel | `(agentdeck channel, where your name is impl-1. Answer there only what is for you or for everyone: agentdeck send impl "<text>")` |
-| Several | `(agentdeck channels, where your name is impl-1. Answer in the channel a post came from, and only what is for you or for everyone: agentdeck send <channel> "<text>")` |
-| One it only listens to | `(agentdeck channel, where your name is impl-1. You only listen to #impl, so you can't post there.)` |
-| Several, some or all of which it only listens to | As for several, or `(agentdeck channels, where your name is impl-1.` when it posts to none of them, then `You only listen to #review, so you can't post there.` |
+| One, for another agent | `(agentdeck channel. You are codex. This post is for codex-2, so do nothing.)` |
+| Several, each for another agent | `(agentdeck channel. You are codex. These posts are for codex-2 and review, so do nothing.)` |
+| Any other one | `(agentdeck channel. You are codex; lead and codex-2 are other agents who got this too. If it names one of them, or asks nothing, run nothing and write nothing. If it asks codex, or asks without naming anyone, answer by running: agentdeck send impl "<text>")` |
+| Any other several | The same, but for `… who got these too. If a post names one of them, or asks nothing, run nothing and write nothing for it. If a post asks codex, …` |
+| From several channels | As above, starting `(agentdeck channels.` and ending `agentdeck send <its channel> "<text>")` |
+| To the only agent in the channel | `(agentdeck channel. You are codex. If it asks something, answer by running: agentdeck send impl "<text>". If not, run nothing and write nothing)` |
+| From channels it only listens to | `You only listen to #review, so you can't post there.` at the end, and only that after `You are codex.` when it posts to none of them |
 
-- "Only what is for you or for everyone" keeps a channel from answering itself: without it an agent also answered what was asked of another one by name.
+- **A post is for another agent** when it starts with the name of another member of its channel and a comma or a colon (`codex-2, …`, `codex-2: …`), or with `@` and the name (`@codex-2 …`), in any case, and doesn't have this agent's own name in it. The name alone isn't enough: "review the tabs fix" may be meant for everyone. The agent still gets the post, to know what goes on.
+- **Why the daemon decides that:** told only to answer "what is for you or for everyone", as until #516, Codex as `codex` answered 8 of 8 posts that started with `codex-2,`, and as many that started with a name nothing like its own, so default names stay as they are. A hint that leaves out how to post kept it quiet 20 times out of 20 (codex-cli 0.180.0, 2026-12-27). Claude Code did right with either.
+- **The others are named** for the posts that name one of them further on, which the daemon doesn't judge: Codex left those alone 12 times out of 16.
+- **"Or asks without naming anyone"**: with "or everyone" in its place, Codex left 7 of 10 such questions unanswered; with it, it answered 10 of 10.
+- **"Asks nothing"** keeps a channel from answering itself: Codex thanks whoever posts news, though now and then it still does.
+- **"By running"**: after a plain "answer with" Codex at times wrote the command in its own pane instead of running it.
 - Claude Code is told more as it starts (§6), so that it can post without being written to first.
 - The hint can't get a post past the agent's own permissions. Claude Code asks before it first runs `agentdeck send`, which reads as `blocked` (§7), unless its settings allow `Bash(agentdeck send:*)`. Codex's sandbox keeps `agentdeck` from the daemon, so an interactive Codex asks before every post, and its own "don't ask again" covers only a post with the same text; `codex exec`, which can't ask, fails to post. A rule lets `agentdeck send` out (below). The README has both.
 
