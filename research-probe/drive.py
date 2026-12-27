@@ -224,6 +224,8 @@ def replaced():
         time.sleep(0.5)
         note(f"{label}: before")
         probe("exe", child.pid)
+        probe("bypath", path, child.pid)
+        rprobe("bypath", child.pid, path)
         change(path)
         print("    ...after")
         probe("exe", child.pid)
@@ -319,6 +321,8 @@ def session():
     out, _ = drain(fd, 2)
     note(f"leader {pid} on {tty}: a background job, a child in a session of its own, one with only /dev/tty open")
     probe("tty", tty)
+    rprobe("tty", tty)
+    rprobe("members", pid)
     for child in subprocess.run(["pgrep", "-f", f"{PROBE} (sleep|setsid|devtty) 2[123]"], capture_output=True, text=True).stdout.split():
         sid = os.getsid(int(child))
         print(f"    child {child}: getsid {sid}{' = the leader' if sid == pid else ''}")
@@ -356,7 +360,8 @@ def exits():
         if child:
             child = int(child[1])
             time.sleep(0.3)
-            print(f"    child {child} alive: {alive(child)}")
+            print(f"    child {child} alive: {alive(child)}; the leader was {pid}")
+            rprobe("members", pid)
             if alive(child):
                 probe("fds", child)
                 probe("info", child)

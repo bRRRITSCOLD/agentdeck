@@ -16,7 +16,8 @@ mod mac {
 
     use libproc::bsd_info::BSDInfo;
     use libproc::proc_pid::{self, PIDInfo, PidInfoFlavor, pidinfo};
-    use libproc::processes::{ProcFilter, pids_by_type_and_path};
+    use libproc::processes::{ProcFilter, pids_by_path, pids_by_type, pids_by_type_and_path};
+    use proc_pidinfo::{ProcFDInfo, ProcFDType, VnodeFdInfo, proc_pidfdinfo, proc_pidinfo_list};
     use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
     /// `struct vnode_info_path` from <sys/proc_info.h>.
@@ -65,6 +66,33 @@ mod mac {
         let info = pidinfo::<VnodePathInfo>(pid, 0)?;
         let bytes: Vec<u8> = (info.cdir.path.iter().copied()).take_while(|b| *b != 0).collect();
         Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    /// Every pid with a descriptor on the terminal `rdev`, through the `proc_pidinfo` crate.
+    fn holders(rdev: u32) -> Vec<u32> {
+        let mut found = pids_by_type(ProcFilter::All).unwrap_or_default();
+        found.retain(|pid| {
+            let pid = proc_pidinfo::Pid(*pid);
+            let fds = proc_pidinfo_list::<ProcFDInfo>(pid).unwrap_or_default();
+            fds.iter().any(|fd| {
+                fd.fd_type() == Ok(ProcFDType::VNODE)
+                    && proc_pidfdinfo::<VnodeFdInfo>(pid, fd.proc_fd)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|v| v.pvi.vi_stat.vst_rdev == rdev)
+            })
+        });
+        found
+    }
+
+    /// Every pid in the session `sid`, whether or not its leader still runs.
+    fn members(sid: i32) -> Vec<u32> {
+        let mut found = pids_by_type(ProcFilter::All).unwrap_or_default();
+        found.retain(|pid| {
+            let raw = nix::unistd::Pid::from_raw(*pid as i32);
+            nix::unistd::getsid(Some(raw)).is_ok_and(|s| s.as_raw() == sid)
+        });
+        found
     }
 
     fn kind() -> ProcessRefreshKind {
@@ -152,6 +180,15 @@ mod mac {
                 std::thread::sleep(Duration::from_secs(3));
                 println!("    3 s later: current_exe {:?}", std::env::current_exe());
             }
+            Some("tty") => {
+                use std::os::unix::fs::MetadataExt;
+                let path = Path::new(&args[2]);
+                let rdev = std::fs::metadata(path).expect("the terminal").rdev() as u32;
+                println!("    proc_pidinfo crate, holders  {:?}", holders(rdev));
+                println!("    libproc::pids_by_path        {:?}", pids_by_path(path, false, false));
+                time("holders, proc_pidinfo crate", 20, || drop(holders(rdev)));
+            }
+            Some("members") => println!("    pids whose getsid is {pid}: {:?}", members(pid)),
             Some("host") => println!("    nix gethostname {:?}", nix::unistd::gethostname()),
             Some("cost") => {
                 time("sysinfo: new System, one pid", 200, || refresh(&mut new_system(), pid));
