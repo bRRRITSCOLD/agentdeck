@@ -21,4 +21,4 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - run: bash research/macos-app-bundle/run.sh
+      - run: bash research/macos-app-bundle/run2.sh

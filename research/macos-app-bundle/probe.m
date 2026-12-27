@@ -223,6 +223,16 @@ int main(int argc, char **argv) {
       P("  SMAppService %s=%d error=%s status=%ld\n", argc > 4 ? "unregister" : "register", ok, e.description.UTF8String ?: "none", (long)a.status);
       return 0;
     }
+    if (!strcmp(mode, "gui-un")) {
+      NSApplication *app = [NSApplication sharedApplication];
+      dispatch_async(dispatch_get_global_queue(0, 0), ^{
+        P("[%s] build=%d ppid=%d\n", name, BUILD, getppid());
+        notifications(argc > 4 ? strtoul(argv[4], NULL, 10) : 0);
+        P("-- done\n");
+        exit(0);
+      });
+      [app run];
+    }
     if (!strcmp(mode, "gui")) {
       facts(name);
       spawn_self(dir, [NSString stringWithFormat:@"%s-daemon", name].UTF8String, false);
