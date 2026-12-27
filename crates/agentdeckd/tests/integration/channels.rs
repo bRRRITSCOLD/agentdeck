@@ -922,10 +922,10 @@ mod delivery {
         let daemon = TestDaemon::start().await;
         let client = &daemon.client;
         let place = Place::new(&daemon).await;
-        idle(&daemon, &place, Agent::Claude).await;
+        let other = idle(&daemon, &place, Agent::Claude).await;
         let pane = idle(&daemon, &place, Agent::Claude).await;
-        let member = [(pane, ChannelRole::Member)];
-        let channel = make(client, place.workspace.id, "impl", &member).await;
+        let members = [(other, ChannelRole::Member), (pane, ChannelRole::Member)];
+        let channel = make(client, place.workspace.id, "impl", &members).await;
 
         post(client, channel.id, None, "Ready?")
             .await
@@ -935,9 +935,35 @@ mod delivery {
         assert_eq!(
             typed(&daemon, pane),
             "#impl (user): Ready?\n\
-             (agentdeck channel, where your name is claude-2. Answer there only what is for you \
-             or for everyone: agentdeck send impl \"<text>\")\n"
+             (agentdeck channel. You are claude-2; claude is another agent who got this too. If \
+             it names claude, or asks nothing, run nothing and write nothing. If it asks \
+             claude-2, or asks without naming anyone, answer by running: agentdeck send impl \
+             \"<text>\")\n"
         );
+    }
+
+    #[tokio::test]
+    async fn should_tell_an_agent_when_a_post_is_for_another_one() {
+        let daemon = TestDaemon::start().await;
+        let client = &daemon.client;
+        let place = Place::new(&daemon).await;
+        let codex = idle(&daemon, &place, Agent::Codex).await;
+        let second = idle(&daemon, &place, Agent::Codex).await;
+        let members = [(codex, ChannelRole::Member), (second, ChannelRole::Member)];
+        let channel = make(client, place.workspace.id, "impl", &members).await;
+
+        post(client, channel.id, None, "codex-2, ready?")
+            .await
+            .expect("post");
+
+        sent(&daemon, codex, "#impl (user): codex-2, ready?\n").await;
+        assert_eq!(
+            typed(&daemon, codex),
+            "#impl (user): codex-2, ready?\n\
+             (agentdeck channel. You are codex. This post is for codex-2, so do nothing.)\n"
+        );
+        sent(&daemon, second, "#impl (user): codex-2, ready?\n").await;
+        assert!(typed(&daemon, second).contains("You are codex-2; codex is another agent"));
     }
 
     #[tokio::test]
@@ -957,8 +983,8 @@ mod delivery {
         assert_eq!(
             typed(&daemon, pane),
             "#impl (user): Ready?\n\
-             (agentdeck channel, where your name is codex. You only listen to #impl, so you \
-             can't post there.)\n"
+             (agentdeck channel. You are codex. You only listen to #impl, so you can't post \
+             there.)\n"
         );
     }
 

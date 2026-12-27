@@ -155,8 +155,8 @@ mod tests {
             let rules = rules(r#"below = ['^❯$']"#);
             let rows = [
                 "❯ #impl (lead): Ready?",
-                "  (agentdeck channel, where your name is impl-1. Answer there only what is for",
-                "  you or for everyone: agentdeck send impl \"<text>\")",
+                "  (agentdeck channel. You are impl-1; lead is another agent who got this too. If",
+                "  it asks impl-1, answer by running: agentdeck send impl \"<text>\")",
                 "",
                 "❯",
             ];
@@ -167,10 +167,7 @@ mod tests {
 
         #[test]
         fn should_show_what_the_agent_says_under_the_hint() {
-            let rows = [
-                "(agentdeck channel, where your name is a. …)",
-                "● Posted (4)",
-            ];
+            let rows = ["(agentdeck channel. You are a. …)", "● Posted (4)"];
 
             let line = read(&LineRules::default(), AgentState::Idle, &rows);
             assert_eq!(line.as_deref(), Some("● Posted (4)"));
