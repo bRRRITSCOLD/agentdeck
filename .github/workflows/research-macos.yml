@@ -1,6 +1,9 @@
 name: Research macOS build
 
 # Throwaway: what breaks when agentdeck builds on macOS (issue #523). Never merged.
+# This version is the second push's: the tests, once as agentdeck is but for a gate on the
+# primary selection's tests (AS_IS), once with ps and lsof standing in for /proc (STUBBED).
+# The first push's version (each crate, clippy, doc, rust-packages, the GUI) is in the history.
 
 on:
   push:
@@ -10,8 +13,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: research-macos
-  cancel-in-progress: true
+  group: research-macos-${{ github.sha }}
 
 env:
   CARGO_TERM_COLOR: never
@@ -24,87 +26,24 @@ defaults:
     shell: bash
 
 jobs:
-  # What each Apple silicon image has, before anything is installed.
-  image:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15, macos-26, xcode-27]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
-    steps:
-      - name: Facts
-        continue-on-error: true
-        run: |
-          set +e
-          sw_vers; uname -a; sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize
-          sysctl kern.tty.ptmx_max kern.maxprocperuid kern.maxfilesperproc; ulimit -a
-          df -h / ; xcode-select -p; xcodebuild -version
-          rustup --version; cargo --version; rustup toolchain list
-          echo "== env"; env | grep -E '^(XDG_|TMPDIR|SHELL|LANG|LC_|USER|HOME)' ; echo "tmp resolves to $(cd "$TMPDIR" && pwd -P)"
-          echo "hostname: $(hostname)"; ls -d /proc /run /dev/shm /dev/fd 2>&1
-          echo "== programs"
-          for p in bash zsh fish sh dash git gh brew dbus-daemon gnome-keyring-daemon xdg-open open python3 node setsid timeout gtimeout sed gsed stat gstat od tr dd stty uuidgen lsof security; do
-            printf '%-22s %s\n' "$p" "$(command -v "$p" || echo MISSING)"
-          done
-      - name: Metal toolchain
-        continue-on-error: true
-        run: |
-          xcrun -sdk macosx --find metal; xcrun -sdk macosx metal --version
-          printf 'kernel void k(device float *a [[buffer(0)]], uint i [[thread_position_in_grid]]) { a[i] = 1; }\n' > k.metal
-          xcrun -sdk macosx metal -c k.metal -o k.air && xcrun -sdk macosx metallib k.air -o k.metallib && ls -l k.metallib
-
-  # Every crate on its own, so one that fails doesn't hide another; then clippy and doc as in CI.
-  check:
-    runs-on: macos-26
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v7
-        with: { persist-credentials: false }
-      - uses: actions-rust-lang/setup-rust-toolchain@v2
-        with:
-          build-warnings: warn
-          cache-shared-key: research-check
-      - run: cargo fetch --locked
-      - name: GPUI features on macOS
-        continue-on-error: true
-        run: |
-          mkdir -p logs
-          for p in gpui-pre-platform gpui-pre-macos gpui-pre-apple zed-font-kit notify-rust zbus; do
-            echo "=== $p"; cargo tree --locked --workspace --target aarch64-apple-darwin -e features -i "$p" 2>&1 | head -60
-          done | tee logs/tree.log
-      - name: Check each crate
-        run: |
-          set +e
-          for c in agentdeck-core agentdeck-client agentdeck agentdeckd agentdeck-notify agentdeck-gui xtask; do
-            start=$SECONDS
-            cargo check -p "$c" --all-targets --locked --keep-going > "logs/check-$c.log" 2>&1
-            code=$?
-            echo "RESULT check $c exit=$code seconds=$((SECONDS - start)) errors=$(grep -c '^error' "logs/check-$c.log") warnings=$(grep -c '^warning' "logs/check-$c.log")"
-          done | tee logs/summary.log
-          for f in logs/check-*.log; do echo "::group::$f"; cat "$f"; echo "::endgroup::"; done
-      - name: Clippy as in CI
-        continue-on-error: true
-        run: cargo clippy --workspace --all-targets --locked --keep-going -- -D warnings 2>&1 | tee logs/clippy.log
-      - name: Doc as in CI
-        continue-on-error: true
-        env:
-          RUSTDOCFLAGS: -D warnings
-        run: cargo doc --workspace --no-deps --locked --keep-going 2>&1 | tee logs/doc.log
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with: { name: check-logs, path: logs }
-
   tests:
     strategy:
       fail-fast: false
       matrix:
         tier: [unit, integration]
+        variant: [as-is, stubbed]
+        include:
+          - variant: as-is
+            ref: 213b46778b83e0c22366118d182e9a997a5a98b3
+          - variant: stubbed
+            ref: 90ff2781d71d8c84b1bfdb3e46924dd492c57f26
     runs-on: macos-26
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
-        with: { persist-credentials: false }
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
           build-warnings: warn
@@ -113,131 +52,116 @@ jobs:
         with:
           tool: cargo-nextest@0.9.151
       - name: Build
-        id: build
-        continue-on-error: true
         run: |
           mkdir -p logs
           cargo nextest run --workspace --locked --profile ${{ matrix.tier }} --no-run 2>&1 | tee logs/build.log
-      - name: Test
+      - name: Test, nothing installed
         continue-on-error: true
         run: |
           set +e
-          cargo test-${{ matrix.tier }} > logs/test.log 2>&1; echo "exit $?"
-          cp target/nextest/${{ matrix.tier }}/junit.xml logs/ || true
-          grep -E '^ +(Summary|FAIL|TIMEOUT|SIGABRT|SIGSEGV|TRY)|^     Summary|error(\[|:)' logs/test.log | sort | uniq | head -700
-          echo "processes left: $(ps ax | wc -l)"
-      # `cargo test-unit` stops before the doctests when a unit test failed.
-      - name: Doctests
-        if: matrix.tier == 'unit'
-        continue-on-error: true
-        run: cargo test --doc --workspace --locked --no-fail-fast 2>&1 | tee logs/doctest.log
-      - name: Again with dbus and fish from Homebrew
-        if: matrix.tier == 'integration'
+          cargo nextest run --workspace --locked --profile ${{ matrix.tier }} > logs/test-1.log 2>&1; echo "exit $?"
+          cp target/nextest/${{ matrix.tier }}/junit.xml logs/junit-1.xml
+          sed -n '/ Summary /,$p' logs/test-1.log
+          echo "processes left: $(ps ax | wc -l), agentdeckd: $(pgrep -f debug/agentdeckd | wc -l)"
+      - name: Test again, dbus and fish installed
         continue-on-error: true
         run: |
           set +e
-          pkill -f target/debug/agentdeckd
-          brew install dbus fish > logs/brew.log 2>&1; tail -3 logs/brew.log
+          pkill -KILL -f debug/agentdeckd
+          brew install dbus fish > logs/brew.log 2>&1; echo "brew exit $?"
           brew info gnome-keyring 2>&1 | head -5
-          cargo nextest run --workspace --locked --profile integration -E 'package(agentdeck-notify) | test(/keyring/) | test(/fish/)' > logs/test-dbus.log 2>&1; echo "exit $?"
-          tail -60 logs/test-dbus.log
+          cargo nextest run --workspace --locked --profile ${{ matrix.tier }} > logs/test-2.log 2>&1; echo "exit $?"
+          cp target/nextest/${{ matrix.tier }}/junit.xml logs/junit-2.xml
+          sed -n '/ Summary /,$p' logs/test-2.log
+          echo "processes left: $(ps ax | wc -l), agentdeckd: $(pgrep -f debug/agentdeckd | wc -l)"
       - uses: actions/upload-artifact@v7
         if: always()
-        with: { name: "tests-${{ matrix.tier }}-logs", path: logs }
+        with: { name: "tests-${{ matrix.tier }}-${{ matrix.variant }}", path: logs }
 
-  # The binaries for real: started from a plain environment, then with a runtime dir.
-  smoke:
-    runs-on: macos-26
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v7
-        with: { persist-credentials: false }
-      - uses: actions-rust-lang/setup-rust-toolchain@v2
-        with:
-          build-warnings: warn
-          cache: false
-      - name: Build
-        continue-on-error: true
-        run: mkdir -p logs; cargo build --workspace --locked --keep-going 2>&1 | tee logs/build.log
-      - name: CLI and daemon
-        continue-on-error: true
-        run: |
-          set +e
-          echo "== plain environment"; target/debug/agentdeck ws ls; echo "exit $?"
-          export XDG_RUNTIME_DIR="$RUNNER_TEMP/run"; mkdir -p -m 700 "$XDG_RUNTIME_DIR"
-          echo "== with XDG_RUNTIME_DIR"
-          target/debug/agentdeck ws new demo; echo "exit $?"
-          target/debug/agentdeck ws ls; echo "exit $?"
-          target/debug/agentdeck config ls; target/debug/agentdeck pr ls; target/debug/agentdeck pr sync; echo "exit $?"
-          sleep 2; cat "$HOME/.local/state/agentdeck/agentdeckd.log" | tee logs/agentdeckd.log
-      - name: GUI
-        continue-on-error: true
-        run: |
-          set +e
-          export XDG_RUNTIME_DIR="$RUNNER_TEMP/run"
-          RUST_LOG=info target/debug/agentdeck-gui > logs/gui.log 2>&1 &
-          gui=$!; sleep 25
-          kill -0 $gui && echo "GUI still runs"
-          screencapture -x logs/gui.png; echo "screencapture exit $?"
-          kill $gui; wait $gui; echo "GUI exit $?"; cat logs/gui.log
-      - name: GUI with font-kit
-        continue-on-error: true
-        run: |
-          set +e
-          cargo build -p agentdeck-gui --locked --features gpui-platform/font-kit > logs/build-font-kit.log 2>&1; echo "exit $?"; tail -5 logs/build-font-kit.log
-          export XDG_RUNTIME_DIR="$RUNNER_TEMP/run"
-          RUST_LOG=info target/debug/agentdeck-gui > logs/gui-font-kit.log 2>&1 &
-          gui=$!; sleep 25
-          kill -0 $gui && echo "GUI still runs"
-          screencapture -x logs/gui-font-kit.png; echo "screencapture exit $?"
-          kill $gui; wait $gui; echo "GUI exit $?"; cat logs/gui-font-kit.log
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with: { name: smoke-logs, path: logs }
-
-  rust-packages:
-    runs-on: macos-26
+  # macOS 27, on the newest Apple silicon image: a cold build and the unit tier.
+  other-images:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [xcode-27]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
         with:
-          repository: bRRRITSCOLD/rust-packages
-          ref: v0.3.0
+          ref: 90ff2781d71d8c84b1bfdb3e46924dd492c57f26
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
           build-warnings: warn
-          cache-shared-key: research-rust-packages
+          cache: false
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest@0.9.151
-      - name: Build each crate
-        run: |
-          set +e; mkdir -p logs
-          for c in brrritscold-core-gpui-tokens brrritscold-core-gpui brrritscold-core-gpui-gallery xtask; do
-            start=$SECONDS
-            cargo build -p "$c" --all-targets --locked --keep-going > "logs/build-$c.log" 2>&1
-            code=$?
-            echo "RESULT build $c exit=$code seconds=$((SECONDS - start)) errors=$(grep -c '^error' "logs/build-$c.log")"
-          done | tee logs/summary.log
-          for f in logs/build-*.log; do echo "::group::$f"; cat "$f"; echo "::endgroup::"; done
-      - name: Unit tier as in CI
+      - name: Facts
         continue-on-error: true
-        run: cargo test-unit-ci 2>&1 | tee logs/test-unit.log
-      - name: Doctests
-        continue-on-error: true
-        run: cargo test --doc --workspace --locked --no-fail-fast 2>&1 | tee logs/doctest.log
-      - name: Clippy as in CI
-        continue-on-error: true
-        run: cargo clippy --workspace --all-targets --locked --keep-going -- -D warnings 2>&1 | tee logs/clippy.log
-      - name: Gallery manifest and captures
+        run: sw_vers; xcodebuild -version; xcrun -sdk macosx metal --version; df -h /
+      - name: Build
+        run: mkdir -p logs; cargo nextest run --workspace --locked --profile unit --no-run 2>&1 | tee logs/build.log
+      - name: Test
         continue-on-error: true
         run: |
           set +e
-          cargo run -q -p brrritscold-core-gpui-gallery --locked -- manifest --out logs/manifest.json; echo "manifest exit $?"
-          cargo run -q -p brrritscold-core-gpui-gallery --locked -- capture --out logs/captures > logs/capture.log 2>&1; echo "capture exit $?"; tail -20 logs/capture.log
-          cargo run -q -p brrritscold-core-gpui-gallery --locked --features gpui-platform/font-kit -- capture --out logs/captures-font-kit > logs/capture-font-kit.log 2>&1; echo "capture with font-kit exit $?"; tail -20 logs/capture-font-kit.log
-          ls logs/captures logs/captures-font-kit 2>/dev/null | wc -l
+          cargo nextest run --workspace --locked --profile unit > logs/test-1.log 2>&1; echo "exit $?"
+          cp target/nextest/unit/junit.xml logs/junit-1.xml
+          sed -n '/ Summary /,$p' logs/test-1.log
       - uses: actions/upload-artifact@v7
         if: always()
-        with: { name: rust-packages-logs, path: logs }
+        with: { name: "tests-unit-${{ matrix.os }}", path: logs }
+
+  # How macOS answers what the daemon asks /proc on Linux, and the GUI with those answers.
+  probe:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - name: Process names, folders and sed
+        continue-on-error: true
+        run: |
+          set +e; mkdir -p probe/versions probe/bin; cd probe
+          printf '#include <unistd.h>\nint main(void){sleep(20);return 0;}\n' > s.c
+          cc -o versions/2.1.3 s.c; ln -s ../versions/2.1.3 bin/claude; cp versions/2.1.3 bin/codex
+          printf '#!/bin/sh\nsleep 20\n' > bin/script; chmod +x bin/script
+          printf '#!/usr/bin/env node\nsetTimeout(()=>{},20000)\n' > bin/nodescript; chmod +x bin/nodescript
+          PATH="$PWD/bin:$PATH"
+          for p in claude codex script nodescript; do
+            SECRET_MARK=here $p --flag 'two words' & pid=$!; sleep 1
+            echo "== $p"
+            for f in ucomm comm args stat sess tty; do echo "$f: $(ps -ww -o $f= -p $pid)"; done
+            ps -wwE -o command= -p $pid | grep -c SECRET_MARK=here
+          done
+          mkdir gone; (cd gone && exec sleep 20) & pid=$!; sleep 1
+          lsof -a -d cwd -p $pid -Fn; rmdir gone; echo "removed:"; lsof -a -d cwd -p $pid -Fn
+          echo "binary removed while it runs:"; lsof -a -d txt -p $pid -Fn | head -3
+          time lsof -a -d cwd -p $pid -Fn > /dev/null; time ps -o ucomm= -p $pid
+          printf 'a\033[200~b\033[201~c' | sed 's/\x1b\[20[01]~//g' | od -c
+          python3 -c 'import os,pty,time; p,f=pty.fork(); (p==0) and os.execvp("sh",["sh"]); time.sleep(1); print("a killed sh:", os.kill(p,9), os.waitpid(p,0))'
+      - uses: actions/checkout@v7
+        with:
+          ref: 90ff2781d71d8c84b1bfdb3e46924dd492c57f26
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          build-warnings: warn
+          cache: false
+      - name: GUI with font-kit and the stubs
+        continue-on-error: true
+        run: |
+          set +e; mkdir -p logs
+          cargo build --workspace --locked --features agentdeck-gui/gpui-platform/font-kit > logs/build.log 2>&1 \
+            || { cargo build --workspace --locked > logs/build.log 2>&1; cargo build -p agentdeck-gui --locked --features gpui-platform/font-kit >> logs/build.log 2>&1; }
+          tail -3 logs/build.log
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/run"; mkdir -p -m 700 "$XDG_RUNTIME_DIR"
+          target/debug/agentdeck ws new demo
+          RUST_LOG=info target/debug/agentdeck-gui > logs/gui.log 2>&1 &
+          gui=$!; sleep 25
+          screencapture -x logs/gui.png
+          ps -o pid,%cpu,rss,command -p $gui; ps -Ao pid,%cpu,rss,command | grep '[a]gentdeckd'
+          kill $gui; wait $gui; echo "GUI exit $?"; cat logs/gui.log; cat "$HOME/.local/state/agentdeck/agentdeckd.log"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { name: probe, path: logs }
