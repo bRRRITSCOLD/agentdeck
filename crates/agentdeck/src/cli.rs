@@ -37,6 +37,9 @@ pub enum Command {
     /// Channels, where a workspace's agents and you post to each other.
     #[command(subcommand)]
     Channel(ChannelCommand),
+    /// What Codex may do without asking you.
+    #[command(subcommand)]
+    Codex(CodexCommand),
     /// Repositories, and linking them to workspaces.
     #[command(subcommand)]
     Repo(RepoCommand),
@@ -64,6 +67,19 @@ pub enum Command {
 pub enum DaemonCommand {
     /// Stop agentdeckd and start it again, as after an update; running agents resume.
     Restart,
+}
+
+/// `agentdeck codex …`.
+#[derive(Debug, Subcommand)]
+pub enum CodexCommand {
+    /// Let Codex post to its channels without asking you before each post, by adding a rule for
+    /// `agentdeck send` to Codex's own rules. Shows the rule and asks first. For you, not for an
+    /// agent.
+    AllowSend {
+        /// Add it without asking.
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 /// `agentdeck ws …`. A `<ws>` is a workspace's id, slug or name.

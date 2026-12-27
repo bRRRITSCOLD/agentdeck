@@ -137,6 +137,21 @@ pub mod types {
             Default::default()
         }
     }
+    ///`/v1/codex/rule`: the rule that lets Codex run `agentdeck send` without asking (spec §14), and whether Codex has it.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+    pub struct CodexRule {
+        ///Whether a rules file of Codex's holds it.
+        pub added: bool,
+        ///The rule, one line.
+        pub line: ::std::string::String,
+        ///The file agentdeck adds it to.
+        pub path: ::std::string::String,
+    }
+    impl CodexRule {
+        pub fn builder() -> builder::CodexRule {
+            Default::default()
+        }
+    }
     ///`POST /v1/github/device`: the code the user enters on GitHub to sign in.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
     pub struct DeviceSignIn {
@@ -1923,6 +1938,74 @@ pub mod types {
             fn from(value: super::ChannelsSettings) -> Self {
                 Self {
                     pause_after: Ok(value.pause_after),
+                }
+            }
+        }
+        #[derive(Clone, Debug)]
+        pub struct CodexRule {
+            added: ::std::result::Result<bool, ::std::string::String>,
+            line: ::std::result::Result<::std::string::String, ::std::string::String>,
+            path: ::std::result::Result<::std::string::String, ::std::string::String>,
+        }
+        impl ::std::default::Default for CodexRule {
+            fn default() -> Self {
+                Self {
+                    added: Err("no value supplied for added".to_string()),
+                    line: Err("no value supplied for line".to_string()),
+                    path: Err("no value supplied for path".to_string()),
+                }
+            }
+        }
+        impl CodexRule {
+            pub fn added<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<bool>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.added = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for added: {e}"));
+                self
+            }
+            pub fn line<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<::std::string::String>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.line = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for line: {e}"));
+                self
+            }
+            pub fn path<T>(mut self, value: T) -> Self
+            where
+                T: ::std::convert::TryInto<::std::string::String>,
+                T::Error: ::std::fmt::Display,
+            {
+                self.path = value
+                    .try_into()
+                    .map_err(|e| format!("error converting supplied value for path: {e}"));
+                self
+            }
+        }
+        impl ::std::convert::TryFrom<CodexRule> for super::CodexRule {
+            type Error = super::error::ConversionError;
+            fn try_from(
+                value: CodexRule,
+            ) -> ::std::result::Result<Self, super::error::ConversionError> {
+                Ok(Self {
+                    added: value.added?,
+                    line: value.line?,
+                    path: value.path?,
+                })
+            }
+        }
+        impl ::std::convert::From<super::CodexRule> for CodexRule {
+            fn from(value: super::CodexRule) -> Self {
+                Self {
+                    added: Ok(value.added),
+                    line: Ok(value.line),
+                    path: Ok(value.path),
                 }
             }
         }
@@ -5700,6 +5783,32 @@ impl Client {
     pub fn channel_resume(&self) -> builder::ChannelResume<'_> {
         builder::ChannelResume::new(self)
     }
+    ///The rule that lets Codex run `agentdeck send` without asking, and whether Codex has it
+    ///
+    ///Sends a `GET` request to `/v1/codex/rule`
+    ///
+    ///```ignore
+    ///let response = client.codex_rule_get()
+    ///    .send()
+    ///    .await;
+    ///```
+    pub fn codex_rule_get(&self) -> builder::CodexRuleGet<'_> {
+        builder::CodexRuleGet::new(self)
+    }
+    ///Adds the rule to Codex's rules, keeping all they hold, and answers with it
+    ///
+    ///Changes nothing when Codex has it already. A Codex that is running reads it once it is started again. A file that can't be written is 500 `codex_rule`, saying why.
+    ///
+    ///Sends a `PUT` request to `/v1/codex/rule`
+    ///
+    ///```ignore
+    ///let response = client.codex_rule_put()
+    ///    .send()
+    ///    .await;
+    ///```
+    pub fn codex_rule_put(&self) -> builder::CodexRulePut<'_> {
+        builder::CodexRulePut::new(self)
+    }
     ///Where the GitHub token comes from, whose it is and what it may do, and whether an OAuth
     ///
     ///client ID is set. Never the token or the client ID.
@@ -7141,6 +7250,104 @@ pub mod builder {
                 .build()?;
             let info = OperationInfo {
                 operation_id: "channel_resume",
+            };
+            client.pre(&mut request, &info).await?;
+            let result = client.exec(request, &info).await;
+            client.post(&result, &info).await?;
+            let response = result?;
+            match response.status().as_u16() {
+                200u16 => ResponseValue::from_response(response).await,
+                400u16..=499u16 => Err(Error::ErrorResponse(
+                    ResponseValue::from_response(response).await?,
+                )),
+                500u16..=599u16 => Err(Error::ErrorResponse(
+                    ResponseValue::from_response(response).await?,
+                )),
+                _ => Err(Error::UnexpectedResponse(response)),
+            }
+        }
+    }
+    ///Builder for [`Client::codex_rule_get`]
+    ///
+    ///[`Client::codex_rule_get`]: super::Client::codex_rule_get
+    #[derive(Debug, Clone)]
+    pub struct CodexRuleGet<'a> {
+        client: &'a super::Client,
+    }
+    impl<'a> CodexRuleGet<'a> {
+        pub fn new(client: &'a super::Client) -> Self {
+            Self { client: client }
+        }
+        ///Sends a `GET` request to `/v1/codex/rule`
+        pub async fn send(self) -> Result<ResponseValue<types::CodexRule>, Error<types::Error>> {
+            let Self { client } = self;
+            let url = format!("{}/v1/codex/rule", client.baseurl,);
+            let mut header_map = ::reqwest::header::HeaderMap::with_capacity(1usize);
+            header_map.append(
+                ::reqwest::header::HeaderName::from_static("api-version"),
+                ::reqwest::header::HeaderValue::from_static(super::Client::api_version()),
+            );
+            #[allow(unused_mut)]
+            let mut request = client
+                .client
+                .get(url)
+                .header(
+                    ::reqwest::header::ACCEPT,
+                    ::reqwest::header::HeaderValue::from_static("application/json"),
+                )
+                .headers(header_map)
+                .build()?;
+            let info = OperationInfo {
+                operation_id: "codex_rule_get",
+            };
+            client.pre(&mut request, &info).await?;
+            let result = client.exec(request, &info).await;
+            client.post(&result, &info).await?;
+            let response = result?;
+            match response.status().as_u16() {
+                200u16 => ResponseValue::from_response(response).await,
+                400u16..=499u16 => Err(Error::ErrorResponse(
+                    ResponseValue::from_response(response).await?,
+                )),
+                500u16..=599u16 => Err(Error::ErrorResponse(
+                    ResponseValue::from_response(response).await?,
+                )),
+                _ => Err(Error::UnexpectedResponse(response)),
+            }
+        }
+    }
+    ///Builder for [`Client::codex_rule_put`]
+    ///
+    ///[`Client::codex_rule_put`]: super::Client::codex_rule_put
+    #[derive(Debug, Clone)]
+    pub struct CodexRulePut<'a> {
+        client: &'a super::Client,
+    }
+    impl<'a> CodexRulePut<'a> {
+        pub fn new(client: &'a super::Client) -> Self {
+            Self { client: client }
+        }
+        ///Sends a `PUT` request to `/v1/codex/rule`
+        pub async fn send(self) -> Result<ResponseValue<types::CodexRule>, Error<types::Error>> {
+            let Self { client } = self;
+            let url = format!("{}/v1/codex/rule", client.baseurl,);
+            let mut header_map = ::reqwest::header::HeaderMap::with_capacity(1usize);
+            header_map.append(
+                ::reqwest::header::HeaderName::from_static("api-version"),
+                ::reqwest::header::HeaderValue::from_static(super::Client::api_version()),
+            );
+            #[allow(unused_mut)]
+            let mut request = client
+                .client
+                .put(url)
+                .header(
+                    ::reqwest::header::ACCEPT,
+                    ::reqwest::header::HeaderValue::from_static("application/json"),
+                )
+                .headers(header_map)
+                .build()?;
+            let info = OperationInfo {
+                operation_id: "codex_rule_put",
             };
             client.pre(&mut request, &info).await?;
             let result = client.exec(request, &info).await;

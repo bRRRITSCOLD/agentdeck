@@ -14,7 +14,9 @@ use futures_util::TryStreamExt;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::cli::{AgentCommand, Command, ConfigCommand, PrCommand, RepoCommand, WsCommand};
+use crate::cli::{
+    AgentCommand, CodexCommand, Command, ConfigCommand, PrCommand, RepoCommand, WsCommand,
+};
 use crate::resolve::IdRef;
 use crate::{channel, launch, render, resolve};
 use agentdeck_client::ApiError;
@@ -46,6 +48,7 @@ pub async fn run(client: &Client, command: Command) -> anyhow::Result<Output> {
         Command::Agent(command) => agent(client, command).await,
         Command::Send { at, text } => channel::send(client, &at, text).await,
         Command::Channel(command) => channel::run(client, command).await,
+        Command::Codex(CodexCommand::AllowSend { yes }) => allow_codex_send(client, yes).await,
         Command::Repo(command) => repo(client, command).await,
         Command::Pr(command) => pr(client, command).await,
         Command::Config(command) => config(client, command).await,
@@ -419,6 +422,49 @@ async fn pr(client: &Client, command: PrCommand) -> anyhow::Result<Output> {
     Output::new(&*status, render::pr_status(&status))
 }
 
+/// Asks `prompt` on stderr; whether the answer was `y`.
+fn confirmed(prompt: &str) -> anyhow::Result<bool> {
+    eprint!("{prompt}");
+    std::io::stderr().flush()?;
+    let mut answer = String::new();
+    std::io::stdin()
+        .read_line(&mut answer)
+        .context("reading the answer")?;
+    Ok(answer.trim() == "y")
+}
+
+/// `codex allow-send`: shows the rule and asks first unless `yes`, on a terminal only, then adds
+/// it with `PUT /v1/codex/rule`. An agent can't: it would be allowing itself.
+async fn allow_codex_send(client: &Client, yes: bool) -> anyhow::Result<Output> {
+    if channel::calling_agent(client).await?.is_some() {
+        anyhow::bail!("only the user can let Codex post without asking");
+    }
+    let rule = client.codex_rule_get().send().await;
+    let rule = rule.map_err(ApiError::from)?.into_inner();
+    if rule.added {
+        let human = "Codex already posts without asking\n";
+        return Output::new(&rule, human.into());
+    }
+    if !yes {
+        if !std::io::stdin().is_terminal() {
+            anyhow::bail!(
+                "codex allow-send asks before changing Codex's rules, and stdin isn't a terminal; \
+                 pass --yes to add the rule without asking"
+            );
+        }
+        if !confirmed(&render::codex_rule_prompt(&rule))? {
+            return Output::new(&rule, "Changed nothing\n".into());
+        }
+    }
+    let added = client.codex_rule_put().send().await;
+    let rule = added.map_err(ApiError::from)?.into_inner();
+    let human = format!(
+        "added the rule to {}\nStart any Codex that is running again\n",
+        rule.path
+    );
+    Output::new(&rule, human)
+}
+
 /// `pr close`: asks first unless `yes`, on a terminal only, then closes the pull requests
 /// `prs` names with `POST /v1/prs/close`, printing a line per PR. Fails when any didn't close.
 async fn close_prs(client: &Client, prs: Vec<PrRef>, yes: bool) -> anyhow::Result<Output> {
@@ -431,13 +477,7 @@ async fn close_prs(client: &Client, prs: Vec<PrRef>, yes: bool) -> anyhow::Resul
         }
         let repos: Vec<String> = prs.iter().map(|pr| pr.repository().to_string()).collect();
         let repos: Vec<&str> = repos.iter().map(String::as_str).collect();
-        eprint!("{}", render::close_prompt(prs.len(), &repos));
-        std::io::stderr().flush()?;
-        let mut answer = String::new();
-        std::io::stdin()
-            .read_line(&mut answer)
-            .context("reading the answer")?;
-        if answer.trim() != "y" {
+        if !confirmed(&render::close_prompt(prs.len(), &repos))? {
             return Output::new(&json!({ "results": [] }), "Closed nothing\n".into());
         }
     }

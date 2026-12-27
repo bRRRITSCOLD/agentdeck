@@ -243,6 +243,10 @@ pub enum Entity {
     /// §15). Its id is the Workspace's. It came with `API_VERSION` 36; an older client skips the
     /// message.
     Canvas,
+    /// `/v1/codex/rule`: agentdeck added the rule that lets Codex post without asking (spec
+    /// §14). Its id is always `rule`. It came with `API_VERSION` 39; an older client skips the
+    /// message.
+    CodexRule,
 }
 
 #[cfg(test)]

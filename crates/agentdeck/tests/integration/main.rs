@@ -4,6 +4,7 @@
 
 mod agent;
 mod channel;
+mod codex;
 mod config;
 mod daemon;
 mod pr;

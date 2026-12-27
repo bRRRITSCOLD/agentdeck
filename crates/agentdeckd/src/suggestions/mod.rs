@@ -328,7 +328,8 @@ impl Due {
                 | Entity::Suggestions
                 | Entity::GithubRepositories
                 | Entity::Channel
-                | Entity::Canvas => {}
+                | Entity::Canvas
+                | Entity::CodexRule => {}
             },
             ServerMessage::GithubAuth { .. } => self.all = true,
             _ => {}

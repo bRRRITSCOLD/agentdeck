@@ -25,5 +25,7 @@ mod a_route_the_daemon_lacks {
         assert_eq!(err.code, None);
         let channels = agentdeck_client::channels::list(&client).await;
         assert!(channels.expect("none to give").is_empty());
+        let rule = agentdeck_client::codex::rule(&client).await;
+        assert_eq!(rule.expect("none to add").map(|rule| rule.line), None);
     }
 }

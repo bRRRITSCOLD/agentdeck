@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 /// fails when `openapi.json` changes without a bump.
 ///
 /// `0` is every daemon from before it existed, whose `daemon.json` has no `api_version`.
-pub const API_VERSION: u32 = 38;
+pub const API_VERSION: u32 = 39;
 
 /// The first [`API_VERSION`] whose daemon marks agents as orchestrators (spec §16).
 const ORCHESTRATORS: u32 = 38;

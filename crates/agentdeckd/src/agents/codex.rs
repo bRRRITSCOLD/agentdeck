@@ -32,17 +32,20 @@ const WAIT: Duration = Duration::from_secs(120);
 /// How deep session files sit under the sessions dir: `YYYY/MM/DD/<file>`.
 const DEPTH: usize = 4;
 
-/// The sessions dir a Codex pane writes to, from the environment it was launched with:
-/// `$CODEX_HOME/sessions`, by default `$HOME/.codex/sessions`.
-pub fn sessions_dir(env: &BTreeMap<OsString, OsString>) -> Option<PathBuf> {
+/// Codex's home in the environment `env`: `$CODEX_HOME`, by default `$HOME/.codex`.
+pub fn home(env: &BTreeMap<OsString, OsString>) -> Option<PathBuf> {
     let absolute = |name: &str| {
         env.get(OsStr::new(name))
             .map(PathBuf::from)
             .filter(|path| path.is_absolute())
     };
-    let home =
-        absolute("CODEX_HOME").or_else(|| absolute("HOME").map(|home| home.join(".codex")))?;
-    Some(home.join("sessions"))
+    absolute("CODEX_HOME").or_else(|| absolute("HOME").map(|home| home.join(".codex")))
+}
+
+/// The sessions dir a Codex pane writes to, from the environment it was launched with:
+/// `sessions` in Codex's [`home`].
+pub fn sessions_dir(env: &BTreeMap<OsString, OsString>) -> Option<PathBuf> {
+    Some(home(env)?.join("sessions"))
 }
 
 /// The session id in a session file's name, `rollout-<timestamp>-<uuid>.jsonl`, optionally

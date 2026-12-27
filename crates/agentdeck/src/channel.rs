@@ -123,6 +123,11 @@ fn needs_ws() -> anyhow::Error {
     )
 }
 
+/// The pane whose agent runs this command; `None` for the user.
+pub async fn calling_agent(client: &Client) -> anyhow::Result<Option<PaneId>> {
+    Here::from_env().agent(client).await
+}
+
 /// `agentdeck send`: posts as the agent of the pane it runs in, else as the user.
 pub async fn send(client: &Client, at: &ChannelAt, text: String) -> anyhow::Result<Output> {
     let here = Here::from_env();

@@ -6,6 +6,7 @@
 
 mod canvas;
 mod channels;
+mod codex;
 mod github;
 mod health;
 mod panes;
@@ -96,6 +97,8 @@ pub fn api() -> ApiDescription<ApiContext> {
         api.register(channels::channel_post),
         api.register(channels::channel_messages),
         api.register(channels::channel_resume),
+        api.register(codex::codex_rule_get),
+        api.register(codex::codex_rule_put),
         api.register(prs::pr_list),
         api.register(prs::prs_sync),
         api.register(prs::prs_status),
@@ -266,7 +269,7 @@ mod tests {
         /// `openapi.json`'s fingerprint when [`agentdeck_core::API_VERSION`] was last set,
         /// and that version. Clients tell an older daemon by its API version, so a route or
         /// field added without a bump would go unnoticed: they would call it and get a 404.
-        const FINGERPRINT_AT_API_VERSION: (u64, u32) = (0xed67_0872_472e_5292, 38);
+        const FINGERPRINT_AT_API_VERSION: (u64, u32) = (0xb56a_bc35_c4ed_4e68, 39);
 
         /// FNV-1a: stable across Rust releases, unlike `DefaultHasher`.
         fn fingerprint(text: &str) -> u64 {
