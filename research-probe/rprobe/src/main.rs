@@ -1,0 +1,144 @@
+//! Throwaway: what the crates say about a process on macOS, with no `unsafe` of our own.
+#![forbid(unsafe_code)]
+
+#[cfg(not(target_os = "macos"))]
+fn main() {}
+
+#[cfg(target_os = "macos")]
+fn main() {
+    mac::run();
+}
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    use libproc::bsd_info::BSDInfo;
+    use libproc::proc_pid::{self, PIDInfo, PidInfoFlavor, pidinfo};
+    use libproc::processes::{ProcFilter, pids_by_type_and_path};
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+
+    /// `struct vnode_info_path` from <sys/proc_info.h>.
+    #[repr(C)]
+    struct VnodeInfoPath {
+        stat: [u64; 17],
+        kind: i32,
+        pad: i32,
+        fsid: [i32; 2],
+        path: [u8; 1024],
+    }
+
+    /// `struct proc_vnodepathinfo`.
+    #[repr(C)]
+    struct VnodePathInfo {
+        cdir: VnodeInfoPath,
+        rdir: VnodeInfoPath,
+    }
+
+    impl PIDInfo for VnodePathInfo {
+        fn flavor() -> PidInfoFlavor {
+            PidInfoFlavor::VNodePathInfo
+        }
+    }
+
+    fn libproc_cwd(pid: i32) -> Result<String, String> {
+        let info = pidinfo::<VnodePathInfo>(pid, 0)?;
+        let bytes: Vec<u8> = (info.cdir.path.iter().copied()).take_while(|b| *b != 0).collect();
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    fn kind() -> ProcessRefreshKind {
+        ProcessRefreshKind::nothing()
+            .with_cmd(UpdateKind::Always)
+            .with_cwd(UpdateKind::Always)
+            .with_exe(UpdateKind::Always)
+    }
+
+    fn refresh(system: &mut System, pid: i32) {
+        let pid = Pid::from_u32(pid as u32);
+        system.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), true, kind());
+    }
+
+    fn print_sysinfo(system: &System, pid: i32) {
+        match system.process(Pid::from_u32(pid as u32)) {
+            None => println!("    sysinfo                      no such process"),
+            Some(p) => {
+                // The name of a variable only, never its value: `cmd` can hold the environment.
+                let cmd: Vec<String> = (p.cmd().iter())
+                    .map(|a| a.to_string_lossy().split('=').next().unwrap_or("").to_owned())
+                    .collect();
+                println!(
+                    "    sysinfo                      name={:?} exe={:?} cwd={:?} status={:?} session={:?} cmd(before any =)={cmd:?}",
+                    p.name(), p.exe(), p.cwd(), p.status(), p.session_id()
+                );
+            }
+        }
+    }
+
+    fn facts(pid: i32) {
+        let mut system = System::new();
+        refresh(&mut system, pid);
+        print_sysinfo(&system, pid);
+        println!("    libproc::name                {:?}", proc_pid::name(pid));
+        println!("    libproc::pidpath             {:?}", proc_pid::pidpath(pid));
+        println!("    libproc::kproc_info          {:?}", proc_pid::kproc_info(pid).map(|k| (k.status, k.comm)));
+        println!("    libproc::pidinfo BSDInfo,0   {:?}", pidinfo::<BSDInfo>(pid, 0).map(|b| b.pbi_status));
+        println!("    libproc::pidinfo BSDInfo,1   {:?}", pidinfo::<BSDInfo>(pid, 1).map(|b| b.pbi_status));
+        println!("    libproc + own struct, cwd    {:?}", libproc_cwd(pid));
+        let raw = nix::unistd::Pid::from_raw(pid);
+        println!("    nix getsid                   {:?}", nix::unistd::getsid(Some(raw)));
+        println!("    nix kill(pid, 0)             {:?}", nix::sys::signal::kill(raw, None));
+    }
+
+    fn time(label: &str, n: usize, mut call: impl FnMut()) {
+        let mut taken: Vec<Duration> = (0..n)
+            .map(|_| {
+                let start = Instant::now();
+                call();
+                start.elapsed()
+            })
+            .collect();
+        taken.sort();
+        println!("    {label:<44} median {:>9.2?}   p99 {:>9.2?}   (n={n})", taken[n / 2], taken[n * 99 / 100]);
+    }
+
+    pub fn run() {
+        let args: Vec<String> = std::env::args().collect();
+        let pid: i32 = args.get(2).and_then(|a| a.parse().ok()).unwrap_or(0);
+        match args.get(1).map(String::as_str) {
+            Some("facts") => facts(pid),
+            // One System kept over an `exec` in the same pid.
+            Some("stale") => {
+                let mut system = System::new();
+                refresh(&mut system, pid);
+                print_sysinfo(&system, pid);
+                std::thread::sleep(Duration::from_secs(3));
+                refresh(&mut system, pid);
+                print_sysinfo(&system, pid);
+            }
+            Some("bypath") => {
+                let found = pids_by_type_and_path(ProcFilter::ByProgramGroup { pgrpid: pid as u32 }, Path::new(&args[3]), false, false);
+                println!("    libproc::pids_by_type_and_path(group {pid}) = {found:?}");
+            }
+            // What `std::env::current_exe` says before and after the file is replaced.
+            Some("self") => {
+                println!("    current_exe {:?}", std::env::current_exe());
+                println!("    canonicalize {:?}", std::env::current_exe().and_then(std::fs::canonicalize));
+                std::thread::sleep(Duration::from_secs(3));
+                println!("    3 s later: current_exe {:?}", std::env::current_exe());
+            }
+            Some("host") => println!("    nix gethostname {:?}", nix::unistd::gethostname()),
+            Some("cost") => {
+                time("sysinfo: new System, one pid", 200, || refresh(&mut System::new(), pid));
+                let mut kept = System::new();
+                time("sysinfo: kept System, one pid", 500, || refresh(&mut kept, pid));
+                time("libproc::name", 2000, || drop(proc_pid::name(pid)));
+                time("libproc::pidpath", 2000, || drop(proc_pid::pidpath(pid)));
+                time("libproc + own struct, cwd", 2000, || drop(libproc_cwd(pid)));
+                time("nix getsid", 2000, || drop(nix::unistd::getsid(Some(nix::unistd::Pid::from_raw(pid)))));
+            }
+            _ => std::thread::sleep(Duration::from_secs(30)),
+        }
+    }
+}

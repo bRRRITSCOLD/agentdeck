@@ -1,0 +1,13 @@
+# Throwaway: what the crates return on macOS. Not part of agentdeck's workspace.
+[workspace]
+
+[package]
+name = "rprobe"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libproc = "=0.15.0"
+nix = { version = "=0.28.0", default-features = false, features = ["hostname", "process", "signal"] }
+sysinfo = { version = "=0.40.5", default-features = false, features = ["system"] }
