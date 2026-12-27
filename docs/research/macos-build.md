@@ -194,7 +194,7 @@ Seconds, from the job steps. Linux is `main`'s own CI, [run 52158814331](https:/
 
 On macOS 27 without a cache, the unit job took 351 s and passed the build.
 
-Caches are 636 to 684 MiB per agentdeck job, and 885 MiB for rust-packages. The repository holds 11.6 GB with mine included; GitHub's default limit is [10 GB per repository](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#usage-limits-and-eviction-policy), after which it evicts the oldest.
+Caches are 636 to 684 MiB per agentdeck job, and 885 MiB for rust-packages. The repository held 11.6 GB with mine included (I deleted mine afterwards); GitHub's default limit is [10 GB per repository](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#usage-limits-and-eviction-policy), after which it evicts the oldest.
 
 ### Getting a runner
 
