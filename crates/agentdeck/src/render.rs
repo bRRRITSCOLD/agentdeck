@@ -4,8 +4,8 @@ use agentdeck_client::settings;
 use std::collections::BTreeMap;
 
 use agentdeck_client::types::{
-    Channel, Message, Pane, PrCloseResult, PrSyncStage, PrSyncStatus, PullRequest, RepositoryLinks,
-    Settings, Workspace,
+    Channel, CodexRule, Message, Pane, PrCloseResult, PrSyncStage, PrSyncStatus, PullRequest,
+    RepositoryLinks, Settings, Workspace,
 };
 use agentdeck_core::{ChannelRole, PaneKind, PrState, WorkspaceId};
 use chrono::{DateTime, TimeZone};
@@ -277,6 +277,15 @@ pub fn close_prompt(n: usize, repos: &[&str]) -> String {
     }
     out.push_str("[y/N] ");
     out
+}
+
+/// `codex allow-send`'s question: the rule, where it goes and what it lets Codex do.
+pub fn codex_rule_prompt(rule: &CodexRule) -> String {
+    format!(
+        "Let Codex post to its channels without asking you? This adds a line to {}:\n  {}\n\
+         Codex can then run agentdeck send outside its sandbox, and nothing else.\n[y/N] ",
+        rule.path, rule.line
+    )
 }
 
 /// `pr ls`: a line per pull request under `PR  STATE  TITLE`, the PR by its reference; "no

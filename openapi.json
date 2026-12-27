@@ -277,6 +277,29 @@
         ],
         "type": "string"
       },
+      "CodexRule": {
+        "description": "`/v1/codex/rule`: the rule that lets Codex run `agentdeck send` without asking (spec §14), and whether Codex has it.",
+        "properties": {
+          "added": {
+            "description": "Whether a rules file of Codex's holds it.",
+            "type": "boolean"
+          },
+          "line": {
+            "description": "The rule, one line.",
+            "type": "string"
+          },
+          "path": {
+            "description": "The file agentdeck adds it to.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "added",
+          "line",
+          "path"
+        ],
+        "type": "object"
+      },
       "DeviceSignIn": {
         "description": "`POST /v1/github/device`: the code the user enters on GitHub to sign in.",
         "properties": {
@@ -2394,6 +2417,53 @@
           }
         },
         "summary": "Resumes a paused channel: the posts it holds go to its members, and its count of agent posts"
+      }
+    },
+    "/v1/codex/rule": {
+      "get": {
+        "operationId": "codex_rule_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodexRule"
+                }
+              }
+            },
+            "description": "successful operation"
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "The rule that lets Codex run `agentdeck send` without asking, and whether Codex has it."
+      },
+      "put": {
+        "description": "Changes nothing when Codex has it already. A Codex that is running reads it once it is started again. A file that can't be written is 500 `codex_rule`, saying why.",
+        "operationId": "codex_rule_put",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodexRule"
+                }
+              }
+            },
+            "description": "successful operation"
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Adds the rule to Codex's rules, keeping all they hold, and answers with it."
       }
     },
     "/v1/github/auth": {

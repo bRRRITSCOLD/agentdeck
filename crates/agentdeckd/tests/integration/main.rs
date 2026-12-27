@@ -8,6 +8,7 @@ mod auth;
 mod canvas;
 mod channels;
 mod channels_client;
+mod codex_rule;
 mod daemon;
 mod folders;
 mod github_auth;

@@ -2,7 +2,8 @@
 //! `window.json` (spec §11): GUI-only, never the daemon's. It holds which Repository groups
 //! are collapsed, per view (the Pull requests view, and each Workspace's Pull requests), whether
 //! Show finished is on, the side each Workspace last showed, how far its Canvas is panned and
-//! zoomed, and the Suggestions dismissed for each Workspace: told Not now, or unlinked in the GUI.
+//! zoomed, the Suggestions dismissed for each Workspace (told Not now, or unlinked in the GUI),
+//! and whether the offer to let Codex post without asking was.
 //!
 //! Every field is optional in the file, and a field the GUI doesn't know is skipped, so a later
 //! version adds its own without breaking an older file, and an older GUI reads a newer file. A
@@ -45,6 +46,9 @@ pub struct GuiState {
     /// or unlinked in the GUI. Forgotten only with the Workspace; the picker's Suggested
     /// section ignores them.
     pub dismissed: BTreeMap<WorkspaceId, BTreeSet<RepositoryId>>,
+    /// Whether the Canvas's offer to let Codex post without asking was told Not now: for good,
+    /// in every Workspace.
+    pub codex_offer_dismissed: bool,
 }
 
 /// A Workspace's sides, switched in its top bar (spec §11).
@@ -300,6 +304,13 @@ mod tests {
             let state = parse(r#"{"show_finished":true}"#);
 
             assert!(state.show_finished);
+        }
+
+        #[test]
+        fn should_read_the_codex_offer_told_not_now() {
+            let state = parse(r#"{"codex_offer_dismissed":true}"#);
+
+            assert!(state.codex_offer_dismissed);
         }
 
         #[test]

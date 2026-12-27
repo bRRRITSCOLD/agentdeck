@@ -7,9 +7,11 @@
 //! said; [`panes`] holds the pane operations that take more than one call, [`prs`] and
 //! [`repositories`] read the pull requests and Repositories as the GUI shows them,
 //! [`workspaces`] makes and edits Workspaces with their Links, [`settings`] names settings
-//! by dotted key, and [`github`] checks the GitHub sign-in again.
+//! by dotted key, [`github`] checks the GitHub sign-in again, and [`codex`] reads the rule that
+//! lets Codex post without asking.
 
 pub mod channels;
+pub mod codex;
 pub mod daemon;
 pub mod error;
 pub mod github;

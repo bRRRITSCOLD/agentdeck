@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 
 use agentdeck_client::types::{
-    Channel, PrSyncStatus, PullRequest, Repository, RepositoryLinks, Workspace,
+    Channel, CodexRule, PrSyncStatus, PullRequest, Repository, RepositoryLinks, Workspace,
 };
 use agentdeck_core::{Agent, AgentState, PaneId, PrState, RepositoryId, WorkspaceId};
 use chrono::{DateTime, Utc};
@@ -50,6 +50,9 @@ pub struct Snapshot {
     pub suggestions: HashMap<WorkspaceId, Vec<Repository>>,
     /// Every Workspace's channels (spec §14); none from a daemon without them.
     pub channels: Vec<Channel>,
+    /// The rule that lets Codex post without asking (spec §14); `None` when the daemon can't
+    /// say.
+    pub codex_rule: Option<CodexRule>,
 }
 
 /// What paused `channel`: "20 agent posts in a row". The posts since, which it holds, count on

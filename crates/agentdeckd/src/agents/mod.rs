@@ -4,12 +4,14 @@
 //!
 //! - [`brief`]: what agentdeck tells an agent about channels.
 //! - [`codex`]: finding the session id a Codex pane's CLI chose.
+//! - [`codex_rule`]: the rule that lets Codex post without asking.
 //! - [`hosted`]: finding the session an agent hosted in a shell pane ran, once it leaves.
 //! - [`restart`]: starting an exited pane again, afresh once when its resume fails at once.
 //! - [`resume`]: re-spawning the panes that were alive when the daemon last stopped.
 
 pub mod brief;
 pub mod codex;
+pub mod codex_rule;
 pub mod hosted;
 pub mod restart;
 pub mod resume;

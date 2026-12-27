@@ -772,6 +772,18 @@ pub struct TailQuery {
     pub bytes: Option<u64>,
 }
 
+/// `/v1/codex/rule`: the rule that lets Codex run `agentdeck send` without asking (spec §14),
+/// and whether Codex has it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CodexRule {
+    /// The file agentdeck adds it to.
+    pub path: String,
+    /// The rule, one line.
+    pub line: String,
+    /// Whether a rules file of Codex's holds it.
+    pub added: bool,
+}
+
 /// `GET /v1/settings`, and what `PATCH /v1/settings` answers: every setting with the value
 /// the daemon uses (spec §2).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
