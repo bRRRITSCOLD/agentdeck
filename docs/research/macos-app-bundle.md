@@ -219,11 +219,11 @@ Build 1 stored an item. Build 2 replaced it at the same path and tried the follo
 | **Reads the secret** | **Refused**, `errSecAuthFailed` (-25293) | **Refused**, the same error |
 | Overwrites the secret | Works | Works |
 | Reads it after overwriting it | Refused | Works |
-| Reads it when the partition list names build 2 | Refused | Works |
+| Reads it when the partition list names build 2 | Refused | Not shown: the overwrite before it had already given build 2 access |
 | Deletes the item and adds it again | Works | Works |
 
 - The item's partition list held `cdhash:` and build 1's hash, for all three signatures. **[measured]**
-- So with a self-signed certificate an install script could bring the partition list up to date after each build: `security set-generic-password-partition-list -S cdhash:<new hash>`. **[inferred]** from the table. The command needs the keychain's password. **[doc]** `security(1)`, [printed on the runner][run2]
+- So with a self-signed certificate an install script might bring the partition list up to date after each build: `security set-generic-password-partition-list -S cdhash:<new hash>`. **[inferred]** from Apple's source. The run doesn't prove it, because its test read an item that build 2 had just overwritten. The command needs the keychain's password. **[doc]** `security(1)`, [printed on the runner][run2]
 - Only keychain files inside a `Library/Keychains` folder have the partition list. A keychain file elsewhere has only the first check. **[source]** [ssblob.cpp][ssblobcpp] There, a self-signed rebuild read its item and an ad-hoc rebuild didn't. **[measured]** on 27.0.1
 - `/usr/bin/security` is Apple-signed, so its items get the partition `apple-tool:`, which no rebuild of agentdeck changes. **[source]** [clientid.cpp][clientid] **[measured]** Another program was refused such an item, even one made with `-A` ("any application"). **[measured]** GitHub's `gh` stores its token this way: it runs `/usr/bin/security` instead of calling the Keychain. **[source]** [go-keyring][gokeyring] Any program that runs `security` can then read the item as well. **[inferred]**
 
@@ -344,7 +344,7 @@ Things they hit that agentdeck will meet too:
 ## New questions for the map
 
 1. Which macOS version does the Mac run, and what is the oldest one to support? 27 and 27.3 changed the privacy rules.
-2. Which signature do local builds use? Only the Apple Development certificate should keep both the folder answers and the Keychain without extra steps. It needs Xcode, an Apple Account and a renewal about once a year. A self-signed one needs an extra command with the keychain password after each build.
+2. Which signature do local builds use? Only the Apple Development certificate should keep both the folder answers and the Keychain without extra steps. It needs Xcode, an Apple Account and a renewal about once a year. A self-signed one might do with an extra command and the keychain password after each build, which is untested.
 3. Where does the token live in a local build: own Keychain item, `/usr/bin/security` as `gh` does, or a file as Zed does?
 4. Does `keyring-core` stay at 1.0.1? That holds `apple-native-keyring-store` at 1.0.2 or older.
 5. How do agent CLIs get found when the app starts from the Dock? The daemon passes its own `PATH` on to panes, and that would be the bare one.
