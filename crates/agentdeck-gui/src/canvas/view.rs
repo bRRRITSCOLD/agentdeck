@@ -3198,8 +3198,11 @@ pub(super) mod tests {
             assert_eq!(harness.camera(cx).y, -120.);
             assert_eq!(top(&harness, cx), bottom);
 
+            // The rows cut off come first, then the scrollback.
             click("terminal impl", cx);
-            wheel(Modifiers::none(), cx);
+            for _ in 0..30 {
+                wheel(Modifiers::none(), cx);
+            }
             assert_eq!(harness.camera(cx).y, -120., "it scrolls the terminal");
             assert_ne!(top(&harness, cx), bottom);
 

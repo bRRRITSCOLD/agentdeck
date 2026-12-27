@@ -4,6 +4,7 @@
 //! bundled here (see `assets/fonts/README.md`).
 
 use std::borrow::Cow;
+use std::ops::Range;
 use std::rc::Rc;
 
 use brrritscold_core_gpui_tokens::primitive::{font_family, font_size};
@@ -109,6 +110,12 @@ pub struct Layout {
     pub grid: GridSize,
     /// The part of the window it shows in, which may cut the grid off.
     pub shown: Bounds<Pixels>,
+    /// How many of its first rows are cut off while it shows its last row in use.
+    pub cut: usize,
+    /// The first row that shows.
+    pub top: usize,
+    /// How many rows show from there, whole ones only.
+    pub fits: usize,
 }
 
 /// How a grid is laid out in the space there is.
@@ -117,13 +124,15 @@ pub enum Fit {
     /// From the top left, as many cells as fit: the pane is asked to take that size.
     Filled,
     /// The pane's own grid, whatever fits, its text `zoom` times the normal size (spec §15).
-    /// Its last row in use is at the bottom and its top cut off, or it starts at the top when
-    /// all the rows in use fit. The right is cut off either way.
+    /// It shows its last rows in use, its first ones cut off, or starts at the top when all the
+    /// rows in use fit. The right is cut off either way.
     Shown {
         /// The pane's grid.
         grid: GridSize,
         /// The text's size against the normal one.
         zoom: f32,
+        /// How many of the rows cut off at the top show after all, in place of the last ones.
+        raised: usize,
     },
 }
 
@@ -146,31 +155,42 @@ impl Fit {
         shown: Bounds<Pixels>,
     ) -> Layout {
         let cell = metrics.cell;
-        let (origin, grid) = match self {
-            Fit::Filled => (space.origin, metrics.grid(space.size)),
-            Fit::Shown { grid, .. } => {
-                let over = cell.height * rows as f32 - space.size.height;
-                (space.origin - point(px(0.), over.max(px(0.))), grid)
+        let filled = metrics.grid(space.size);
+        let fits = usize::from(filled.rows);
+        let (grid, cut, top) = match self {
+            Fit::Filled => (filled, 0, 0),
+            Fit::Shown { grid, raised, .. } => {
+                let cut = rows.saturating_sub(fits);
+                (grid, cut, cut.saturating_sub(raised))
             }
         };
         Layout {
-            origin,
+            origin: space.origin - point(px(0.), cell.height * top as f32),
             cell,
             grid,
             shown,
+            cut,
+            top,
+            fits,
         }
     }
 }
 
 impl Layout {
-    /// The cell under `position`, and which half of it; a position off the grid takes the
-    /// nearest cell, so a drag past an edge selects up to it.
+    /// The rows that show.
+    fn rows(&self) -> Range<usize> {
+        self.top..(self.top + self.fits).min(self.grid.rows.into())
+    }
+
+    /// The cell under `position`, and which half of it; a position off the rows that show takes
+    /// the nearest cell, so a drag past an edge selects up to it.
     pub fn hit(&self, position: Point<Pixels>) -> Hit {
         let at = position - self.origin;
-        let rows = usize::from(self.grid.rows.max(1));
+        let rows = self.rows();
+        let last = rows.end.saturating_sub(1).max(rows.start);
         let line = (at.y / self.cell.height)
             .floor()
-            .clamp(0., (rows - 1) as f32) as usize;
+            .clamp(rows.start as f32, last as f32) as usize;
         let cols = usize::from(self.grid.cols.max(1));
         let col = at.x / self.cell.width;
         let (col, side) = if col < 0. {
@@ -187,11 +207,13 @@ impl Layout {
 
     /// Whether `position` is over a cell of the grid that shows, not the padding around it.
     pub fn covers(&self, position: Point<Pixels>) -> bool {
+        let rows = self.rows();
+        let origin = self.origin + point(px(0.), self.cell.height * rows.start as f32);
         let size = size(
             self.cell.width * f32::from(self.grid.cols),
-            self.cell.height * f32::from(self.grid.rows),
+            self.cell.height * rows.len() as f32,
         );
-        Bounds::new(self.origin, size).contains(&position) && self.shown.contains(&position)
+        Bounds::new(origin, size).contains(&position) && self.shown.contains(&position)
     }
 }
 
@@ -255,9 +277,11 @@ fn paint(frame: &Frame, layout: Layout, m: Metrics, window: &mut Window, cx: &mu
         origin + point(cell.width * col as f32, cell.height * line as f32)
     };
     let base = font();
+    let rows = layout.rows();
     for (line, row) in frame.lines.iter().enumerate() {
         let top = at(line, 0).y;
-        if top + cell.height <= shown.top() || top >= shown.bottom() {
+        let off = top + cell.height <= shown.top() || top >= shown.bottom();
+        if off || !rows.contains(&line) {
             continue;
         }
         for bg in &row.backgrounds {
@@ -319,10 +343,10 @@ fn paint(frame: &Frame, layout: Layout, m: Metrics, window: &mut Window, cx: &mu
             );
         }
     }
-    if let Some(cursor) = frame.cursor {
+    if let Some(cursor) = frame.cursor.filter(|cursor| rows.contains(&cursor.line)) {
         window.paint_quad(cursor_quad(cursor, at(cursor.line, cursor.col), cell));
     }
-    if let Some(preedit) = &frame.preedit {
+    if let Some(preedit) = (frame.preedit.as_ref()).filter(|text| rows.contains(&text.line)) {
         paint_preedit(preedit, at(preedit.line, preedit.col), m, window, cx);
     }
 }
@@ -407,6 +431,9 @@ mod tests {
                 },
             },
             grid: GridSize { cols: 10, rows: 4 },
+            cut: 0,
+            top: 0,
+            fits: 4,
         };
 
         fn hit(x: f32, y: f32) -> (usize, usize, Side) {
@@ -437,6 +464,18 @@ mod tests {
         }
 
         #[test]
+        fn should_take_the_nearest_row_that_shows() {
+            let layout = Layout {
+                top: 1,
+                fits: 2,
+                ..LAYOUT
+            };
+            let line = |y| layout.hit(point(px(100.), px(y))).line;
+
+            assert_eq!([50., 70., 90., 110.].map(line), [1, 1, 2, 2]);
+        }
+
+        #[test]
         fn should_take_the_line_end_right_of_the_grid() {
             assert_eq!(hit(1000., 50. + 16. + 1.), (1, 9, Side::Right));
         }
@@ -461,6 +500,18 @@ mod tests {
             assert!(cut.covers(point(px(110.), px(71.))));
             assert!(!cut.covers(point(px(110.), px(69.))));
             assert!(!cut.covers(point(px(151.), px(71.))));
+        }
+
+        #[test]
+        fn should_not_cover_rows_that_dont_show() {
+            let layout = Layout {
+                top: 1,
+                fits: 2,
+                ..LAYOUT
+            };
+            let covers = |y| layout.covers(point(px(110.), px(y)));
+
+            assert_eq!([65., 67., 97., 99.].map(covers), [false, true, true, false]);
         }
 
         #[test]
@@ -489,8 +540,18 @@ mod tests {
 
         /// Where a 80 × 24 pane with `rows` in use goes there.
         fn shown(rows: usize) -> Layout {
+            raised(rows, 0)
+        }
+
+        /// [`shown`], moved down by `raised` rows.
+        fn raised(rows: usize, raised: usize) -> Layout {
             let grid = GridSize { cols: 80, rows: 24 };
-            Fit::Shown { grid, zoom: 1. }.layout(rows, space(), METRICS, space())
+            let fit = Fit::Shown {
+                grid,
+                zoom: 1.,
+                raised,
+            };
+            fit.layout(rows, space(), METRICS, space())
         }
 
         #[test]
@@ -509,6 +570,33 @@ mod tests {
             let bottom = layout.origin.y + layout.cell.height * 18.;
             assert_eq!(bottom, space().bottom());
             assert_eq!(layout.origin.x, space().left());
+        }
+
+        #[test]
+        fn should_show_whole_rows_only() {
+            let grid = GridSize { cols: 80, rows: 24 };
+            let fit = Fit::Shown {
+                grid,
+                zoom: 1.,
+                raised: 0,
+            };
+            let mut space = space();
+            space.size.height += px(7.);
+
+            let layout = fit.layout(18, space, METRICS, space);
+
+            assert_eq!((layout.top, layout.fits), (8, 10));
+            let first = layout.origin.y + layout.cell.height * 8.;
+            assert_eq!(first, space.top());
+        }
+
+        #[test]
+        fn should_reach_its_first_row_and_stop_there() {
+            let tops = [0, 3, 8, 20].map(|by| (raised(18, by).top, raised(18, by).cut));
+
+            assert_eq!(tops, [(8, 8), (5, 8), (0, 8), (0, 8)]);
+            assert_eq!(raised(18, 20).origin, space().origin);
+            assert_eq!(raised(3, 5).origin, space().origin, "none is cut off");
         }
 
         #[test]
