@@ -15,7 +15,7 @@ static const char *msg(OSStatus s) {
   snprintf(b, sizeof b, "%d (%s)", (int)s, m.UTF8String ?: "");
   return b;
 }
-static const char *svc = "agentdeck-probe", *acct = "github.com/probe";
+static const char *svc = "agentdeck-probe", *account = "github.com/probe";
 static void look(const char *when, const char *kcpath) {
   char p[PROC_PIDPATHINFO_MAXSIZE] = "(none)";
   if (proc_pidpath(getpid(), p, sizeof p) <= 0) snprintf(p, sizeof p, "(errno %d)", errno);
@@ -30,7 +30,7 @@ static void look(const char *when, const char *kcpath) {
   SecKeychainSetUserInteractionAllowed(false);
   SecKeychainRef kc = NULL; SecKeychainOpen(kcpath, &kc);
   UInt32 len = 0; void *data = NULL;
-  s = SecKeychainFindGenericPassword(kc, strlen(svc), svc, strlen(acct), acct, &len, &data, NULL);
+  s = SecKeychainFindGenericPassword(kc, strlen(svc), svc, strlen(account), account, &len, &data, NULL);
   printf("  keychain read %s\n", msg(s));
   char a2[64]; snprintf(a2, sizeof a2, "github.com/%s", when);
   s = SecKeychainAddGenericPassword(kc, strlen(svc), svc, strlen(a2), a2, 5, "two-2", NULL);
@@ -47,7 +47,7 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[1], "add")) {
       SecKeychainSetUserInteractionAllowed(false);
       SecKeychainRef kc = NULL; SecKeychainOpen(argv[2], &kc);
-      printf("  add %s\n", msg(SecKeychainAddGenericPassword(kc, strlen(svc), svc, strlen(acct), acct, 5, "one-1", NULL)));
+      printf("  add %s\n", msg(SecKeychainAddGenericPassword(kc, strlen(svc), svc, strlen(account), account, 5, "one-1", NULL)));
       return 0;
     }
     if (!strcmp(argv[1], "once")) { look("once", argv[2]); return 0; }

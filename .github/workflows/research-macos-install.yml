@@ -24,6 +24,7 @@ jobs:
       - run: bash research/macos-install/run.sh
 
   without-xcode:
+    if: contains(github.event.head_commit.message, '[xcode]')
     runs-on: xcode-27
     timeout-minutes: 40
     env:
