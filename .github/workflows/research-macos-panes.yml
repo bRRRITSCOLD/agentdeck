@@ -1,0 +1,29 @@
+# Throwaway: runs research-probe/ on a Mac for issue 533. Never merged.
+name: research-macos-panes
+
+on:
+  push:
+    branches: [research/macos-panes]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Claude Code, native
+        continue-on-error: true
+        run: curl -fsSL https://claude.ai/install.sh | bash
+      - name: Claude Code and Codex, npm
+        continue-on-error: true
+        run: npm install -g --prefix /tmp/npm @anthropic-ai/claude-code @openai/codex
+      - name: Claude Code and Codex, Homebrew
+        continue-on-error: true
+        run: brew install --cask claude-code codex
+      - name: Run
+        run: sw_vers; python3 research-probe/probe.py
