@@ -23,6 +23,20 @@ jobs:
           persist-credentials: false
       - run: bash research/macos-install/run.sh
 
+  shaders:
+    runs-on: xcode-27
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: |
+          sed -i '' 's/features = \["x11", "wayland"\]/features = ["font-kit", "runtime_shaders"]/' crates/agentdeck-gui/Cargo.toml
+          cargo build -p gpui-pre-apple --locked 2>&1 | tail -3
+          f=$(find target -name stitched_shaders.metal | head -1); wc "$f"
+          clang -fobjc-arc -framework Foundation -framework Metal -o /tmp/shaders research/macos-install/shaders.m
+          for i in 1 2 3 4 5; do /tmp/shaders "$f"; done
+
   without-xcode:
     if: contains(github.event.head_commit.message, '[xcode]')
     runs-on: xcode-27

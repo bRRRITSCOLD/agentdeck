@@ -46,21 +46,15 @@ start() { # app -> daemon on fd 3
 ask() { echo "$1" >&3; sleep 1; echo "  codesign --verify <pid>: $(codesign --verify -vv $PID 2>&1 | tr '\n' ' ')"; }
 stop() { exec 3>&-; wait $PID 2>/dev/null; }
 
-for k in adhoc selfsigned; do
-  A="$T/apps/$k.app"
-  h "$k: old bundle moved aside and kept, new one in its place, then the old one deleted"
-  new_kc $k-aside; bundle "$A" 1 $k; "$A/Contents/MacOS/helper" add "$KC"; start "$A"; ask untouched
-  bundle "$T/apps/new-$k.app" 2 $k; mv "$A" "$T/aside/$k.app"; mv "$T/apps/new-$k.app" "$A"; ask moved-aside
-  echo "-- the new build, started now:"; "$A/Contents/MacOS/helper" once "$KC"
-  rm -rf "$T/aside/$k.app"; ask aside-deleted; stop
-  h "$k: old bundle deleted, new one copied to its place"
-  new_kc $k-rm; bundle "$A" 1 $k; "$A/Contents/MacOS/helper" add "$KC"; start "$A"
-  bundle "$T/apps/new-$k.app" 2 $k; rm -rf "$A"; ditto "$T/apps/new-$k.app" "$A"; ask replaced; stop
-  h "$k: ditto over the running bundle"
-  new_kc $k-over; bundle "$A" 1 $k; "$A/Contents/MacOS/helper" add "$KC"; start "$A"
-  ditto "$T/apps/new-$k.app" "$A"; ask overwritten; stop
+h "moved aside under a name without .app, main executable and helper"
+LS=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+for exe in probe helper; do
+  A="$T/apps/plain.app"; new_kc plain-$exe; bundle "$A" 1 selfsigned; "$A/Contents/MacOS/$exe" add "$KC"
+  "$LS" -f "$A"
+  rm -f "$T/in"; mkfifo "$T/in"; "$A/Contents/MacOS/$exe" daemon "$KC" < "$T/in" & PID=$!; exec 3> "$T/in"
+  bundle "$T/apps/new.app" 2 selfsigned; mkdir -p "$T/aside/old-$exe"; mv "$A" "$T/aside/old-$exe/agentdeck"; mv "$T/apps/new.app" "$A"
+  echo "== $exe"; ask moved-aside
+  "$LS" -f "$A"; echo "-- Launch Services knows:"; "$LS" -dump | grep -E '^path:.*/probe/(apps|aside)' | sort -u
+  stop
 done
-
-h "through a symlink"
-new_kc link; ln -s "$T/apps/adhoc.app/Contents/MacOS/helper" "$T/link"; "$T/link" once "$KC" | head -3
 exit 0
