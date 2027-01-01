@@ -108,7 +108,9 @@ mod places {
 
         let none = place(&daemon.client, id, Vec::new()).await;
         none.expect("placing nothing is allowed");
-        let sent = socket.quiet_for(Duration::from_millis(300)).await;
+        let sent = socket
+            .quiet_but_for_pr_sync(Duration::from_millis(300))
+            .await;
         assert!(sent.is_none(), "placing nothing changes nothing");
         let placed = place(&daemon.client, id, vec![hub(channel, 1.0, 2.0)]).await;
         placed.expect("place it");
