@@ -231,7 +231,11 @@ mod get_v1_ws {
                 .await
                 .expect("input");
             printed(&daemon.client, pane.id, "after").await;
-            assert!(ws.quiet_for(Duration::from_millis(300)).await.is_none());
+            assert!(
+                ws.quiet_but_for_pr_sync(Duration::from_millis(300))
+                    .await
+                    .is_none()
+            );
         }
     }
 

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use agentdeck_core::PaneId;
 use agentdeck_core::state::screen;
-use agentdeck_core::ws::{ClientMessage, ServerMessage, StreamId, frame, parse_frame};
+use agentdeck_core::ws::{ClientMessage, Entity, ServerMessage, StreamId, frame, parse_frame};
 use alacritty_terminal::Term;
 use alacritty_terminal::event::VoidListener;
 use alacritty_terminal::grid::Dimensions;
@@ -153,6 +153,22 @@ impl Ws {
             }
             other => panic!("unexpected frame {other:?}"),
         })
+    }
+
+    /// Like [`Ws::quiet_for`], but skips PR sync's `changed` for its `status`, which a new
+    /// daemon sends at a time of its own choosing, shortly after it starts.
+    pub async fn quiet_but_for_pr_sync(&mut self, wait: Duration) -> Option<Frame> {
+        let deadline = tokio::time::Instant::now() + wait;
+        loop {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            match self.quiet_for(left).await? {
+                Frame::Message(ServerMessage::Changed {
+                    entity: Entity::PrSync,
+                    ..
+                }) => continue,
+                frame => return Some(frame),
+            }
+        }
     }
 
     /// Attaches `pane` on `channel` and renders its snapshot.
