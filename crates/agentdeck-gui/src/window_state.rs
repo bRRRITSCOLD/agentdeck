@@ -474,17 +474,21 @@ mod tests {
 
         #[gpui::test]
         fn should_save_the_last_bounds_on_quit(cx: &mut TestAppContext) {
+            // Quit through the app's context: quitting frees the window's test context, so
+            // calling `quit` on that one reads freed memory (crashes on macOS).
+            let app = cx.clone();
             let (saved, cx) = open(cx);
             cx.simulate_resize(size(px(1000.), px(700.)));
             cx.run_until_parked();
-            cx.quit();
+            app.quit();
             assert_eq!(sizes(&saved), [(1000., 700.)]);
         }
 
         #[gpui::test]
         fn should_not_save_on_quit_when_nothing_moved(cx: &mut TestAppContext) {
-            let (saved, cx) = open(cx);
-            cx.quit();
+            let app = cx.clone();
+            let (saved, _) = open(cx);
+            app.quit();
             assert_eq!(sizes(&saved), []);
         }
     }
