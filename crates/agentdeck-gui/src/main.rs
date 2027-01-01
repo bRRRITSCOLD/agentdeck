@@ -103,7 +103,10 @@ fn main() {
             let shell = cx.new(|cx| Shell::new(connection, notifier, window, cx));
             cx.new(|cx| Root::new(shell, window, cx))
         });
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
+        // RESEARCH STUB (531, decision 529): on macOS the app outlives its window.
+        if !cfg!(target_os = "macos") {
+            cx.on_window_closed(|cx, _| cx.quit()).detach();
+        }
         // GPUI opens it later; dropping the task before then cancels it.
         cx.spawn(async move |cx| {
             opening.await.expect("the main window opens");

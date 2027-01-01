@@ -346,11 +346,21 @@ impl TerminalView {
         true
     }
 
-    fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Attachment::Live(screen) = &mut self.attachment else {
             return;
         };
-        let Some(bytes) = input::bytes(&event.keystroke, screen.app_cursor()) else {
+        // RESEARCH STUB (531, issue 543): GPUI's macOS key_char ignores Caps Lock.
+        let mut keystroke = event.keystroke.clone();
+        if cfg!(target_os = "macos") && window.capslock().on && !keystroke.modifiers.control {
+            if let Some(ch) = keystroke.key_char.as_deref()
+                && ch.chars().count() == 1
+                && ch.chars().all(char::is_alphabetic)
+            {
+                keystroke.key_char = Some(ch.to_uppercase());
+            }
+        }
+        let Some(bytes) = input::bytes(&keystroke, screen.app_cursor()) else {
             return;
         };
         screen.scroll_to_bottom();

@@ -6,7 +6,11 @@
 //! one argument and can't inject anything. It is never run through `sh -c`.
 
 /// The opener when nothing sets one: the desktop's handler for the file.
+#[cfg(not(target_os = "macos"))]
 pub const DEFAULT: &str = "xdg-open {path}";
+/// RESEARCH STUB (531): macOS has `open`, not `xdg-open`.
+#[cfg(target_os = "macos")]
+pub const DEFAULT: &str = "open {path}";
 
 /// The placeholder for the file's absolute path, which every opener needs.
 pub const PATH: &str = "{path}";

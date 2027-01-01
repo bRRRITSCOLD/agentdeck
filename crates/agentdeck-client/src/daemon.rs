@@ -148,7 +148,7 @@ pub enum DaemonError {
 /// that holds the lock but can't be reached gets 2 s to exit, then is
 /// [`DaemonError::Unreachable`]. Polls with `tokio::time`, so it runs inside a tokio runtime.
 pub async fn connect() -> Result<Daemon, DaemonError> {
-    let daemon_json = daemon_json(std::env::var_os("XDG_RUNTIME_DIR"))?;
+    let daemon_json = daemon_json(runtime_dir())?;
     let deadline = Instant::now() + HOLDER_EXIT_GRACE;
     loop {
         match probe(&daemon_json).await {
@@ -183,7 +183,7 @@ pub async fn connect() -> Result<Daemon, DaemonError> {
 /// this connects to that one. Never called on its own: the user chooses when, since every
 /// running agent is re-spawned.
 pub async fn restart(connected: &DaemonInfo) -> Result<Daemon, DaemonError> {
-    let daemon_json = daemon_json(std::env::var_os("XDG_RUNTIME_DIR"))?;
+    let daemon_json = daemon_json(runtime_dir())?;
     if let Some(pid) = to_stop(read(&daemon_json), connected) {
         stop(pid).await?;
     }
@@ -231,6 +231,51 @@ async fn stop(pid: u32) -> Result<(), DaemonError> {
         tokio::time::sleep(POLL).await;
     }
     Ok(())
+}
+
+/// RESEARCH STUB (531, never merged): an app started from the Dock has no XDG variables, so on
+/// macOS the rough build falls back to the folders `~/agentdeck-mac/rough/run.sh` uses.
+fn rough_home() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(|home| PathBuf::from(home).join("agentdeck-mac/rough"))
+}
+
+fn runtime_dir() -> Option<OsString> {
+    std::env::var_os("XDG_RUNTIME_DIR").or_else(|| {
+        if cfg!(target_os = "macos") {
+            rough_home().map(|home| home.join("run").into_os_string())
+        } else {
+            None
+        }
+    })
+}
+
+/// RESEARCH STUB (531): the daemon gets the rough folders, gh's own config folder, and the login
+/// shell's PATH (a crude form of 528), so panes find Homebrew programs when the app starts from
+/// the Dock.
+fn rough_env(command: &mut Command) {
+    if !cfg!(target_os = "macos") || std::env::var_os("XDG_RUNTIME_DIR").is_some() {
+        return;
+    }
+    let Some(home) = rough_home() else { return };
+    let _ = std::fs::create_dir_all(home.join("run"));
+    command
+        .env("XDG_RUNTIME_DIR", home.join("run"))
+        .env("XDG_DATA_HOME", home.join("data"))
+        .env("XDG_STATE_HOME", home.join("state"))
+        .env("XDG_CONFIG_HOME", home.join("config"));
+    if let Some(user_home) = std::env::var_os("HOME") {
+        command.env("GH_CONFIG_DIR", PathBuf::from(user_home).join(".config/gh"));
+    }
+    let shell = std::env::var_os("SHELL").unwrap_or_else(|| "/bin/zsh".into());
+    if let Ok(out) = Command::new(shell)
+        .args(["-l", "-c", "printf %s \"$PATH\""])
+        .stdin(Stdio::null())
+        .output()
+        && out.status.success()
+        && !out.stdout.is_empty()
+    {
+        command.env("PATH", String::from_utf8_lossy(&out.stdout).into_owned());
+    }
 }
 
 /// `$XDG_RUNTIME_DIR/agentdeck/daemon.json`.
@@ -428,7 +473,9 @@ async fn start(program: &Path, daemon_json: &Path) -> Result<Daemon, DaemonError
         program: program.to_owned(),
         source,
     };
-    let child = Command::new(program)
+    let mut command = Command::new(program);
+    rough_env(&mut command);
+    let child = command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
