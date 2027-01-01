@@ -49,9 +49,9 @@ use gpui::{
     App, Bounds, ClipboardItem, Context, ElementInputHandler, Entity, EntityInputHandler,
     EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyDownEvent,
     Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    ParentElement as _, Pixels, Point, Render, ScrollEvent, SharedString,
-    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, UTF16Selection,
-    Window, canvas, div,
+    ParentElement as _, Pixels, Point, Render, ScrollDelta, ScrollEvent, SharedString,
+    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, TouchPhase,
+    UTF16Selection, Window, canvas, div,
 };
 
 use super::element::{Fit, Layout, Pointer, terminal};
@@ -133,6 +133,9 @@ pub struct TerminalView {
     /// How many of the rows cut off at the top there show after all; the wheel moves it, and
     /// typing puts it back to none.
     raised: usize,
+    /// What a touchpad scrolled short of a whole row, kept for its next event; forgotten when
+    /// a gesture starts or turns round, and on a wheel.
+    scroll_rest: Pixels,
     /// Where the grid was last laid out.
     layout: Option<Layout>,
     /// The button pressed here and not yet let go.
@@ -176,6 +179,7 @@ impl TerminalView {
             attachment: Attachment::Attaching,
             zoom: None,
             raised: 0,
+            scroll_rest: Pixels::ZERO,
             layout: None,
             held: None,
             reported: None,
@@ -399,7 +403,21 @@ impl TerminalView {
         } else {
             delta.y
         };
-        let lines = self.raise((pixels / line).round() as i32, cx);
+        let rows = if matches!(event.delta, ScrollDelta::Pixels(_)) {
+            let turned = (self.scroll_rest > Pixels::ZERO && pixels < Pixels::ZERO)
+                || (self.scroll_rest < Pixels::ZERO && pixels > Pixels::ZERO);
+            if turned || event.touch_phase == TouchPhase::Started {
+                self.scroll_rest = Pixels::ZERO;
+            }
+            let total = self.scroll_rest + pixels;
+            let rows = (total / line).trunc();
+            self.scroll_rest = total - line * rows;
+            rows
+        } else {
+            self.scroll_rest = Pixels::ZERO;
+            (pixels / line).round()
+        };
+        let lines = self.raise(rows as i32, cx);
         if lines == 0 {
             return;
         }
@@ -1263,6 +1281,17 @@ mod tests {
             self.draw(cx);
         }
 
+        /// A touchpad moving `pixels` in one event, during a gesture.
+        fn swipe(&self, at: Point<Pixels>, pixels: f32, cx: &mut VisualTestContext) {
+            cx.simulate_event(ScrollEvent {
+                position: at,
+                delta: ScrollDelta::Pixels(point(px(0.), px(pixels))),
+                touch_phase: TouchPhase::Moved,
+                ..ScrollEvent::default()
+            });
+            self.draw(cx);
+        }
+
         /// The first visible line.
         fn top(&self, cx: &mut VisualTestContext) -> String {
             self.text(1, cx).expect("live").remove(0)
@@ -1965,6 +1994,21 @@ mod tests {
             harness.wheel(at, 3., Modifiers::default(), cx);
 
             assert_eq!(top_number(&harness, cx), bottom - 3);
+            assert_eq!(harness.sent(), []);
+        }
+
+        #[gpui::test]
+        fn should_add_up_a_slow_touchpad_scroll(cx: &mut TestAppContext) {
+            let (mut harness, cx) = Harness::live(&numbered(), cx);
+            let bottom = top_number(&harness, cx);
+            let at = harness.at(0, 0, Side::Left, cx);
+
+            // Each far less than half a row; together several rows.
+            for _ in 0..20 {
+                harness.swipe(at, 4., cx);
+            }
+
+            assert!(top_number(&harness, cx) < bottom);
             assert_eq!(harness.sent(), []);
         }
 
